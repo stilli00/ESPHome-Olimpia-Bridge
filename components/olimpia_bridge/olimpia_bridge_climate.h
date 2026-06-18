@@ -55,8 +55,9 @@ struct SavedState {
   FanSpeed fan_speed;
   float target_temperature;
   climate::ClimateAction last_action;
-  char custom_preset[16];  // Fixed-size array for custom preset
-  float last_ambient_temperature; // Add ambient temp to persisted state
+  char custom_preset[16];
+  float last_ambient_temperature;
+  bool swing_on;
 };
 
 // --- Utility to decode register 101 ---
@@ -109,6 +110,7 @@ class OlimpiaBridgeClimate : public climate::Climate, public Component {
   void set_disable_mode_auto(bool disable) { this->disable_mode_auto_ = disable; }
   void set_disable_fan_quiet(bool disable) { this->disable_fan_quiet_ = disable; }
   void set_presets_enabled(bool enabled) { this->presets_enabled_ = enabled; }
+  void set_supports_swing(bool supports) { this->supports_swing_ = supports; }
 
  protected:
   // State sync and publish
@@ -124,6 +126,7 @@ class OlimpiaBridgeClimate : public climate::Climate, public Component {
   // Register management
   uint16_t build_command_register(bool on, Mode mode, FanSpeed fan_speed);
   void write_control_registers_cycle(std::function<void()> callback = nullptr);
+  void write_swing_register(std::function<void()> callback = nullptr);
 
   // Internal state updates
   void update_state_from_parsed(const ParsedState &parsed);
@@ -152,6 +155,8 @@ class OlimpiaBridgeClimate : public climate::Climate, public Component {
   ComponentState component_state_{ComponentState::BOOTING};
   Mode mode_{Mode::AUTO};
   FanSpeed fan_speed_{FanSpeed::AUTO};
+  bool swing_on_{false};
+  bool supports_swing_{false};
 
   // Persistence
   ESPPreferenceObject pref_;

@@ -102,6 +102,10 @@ void OlimpiaBridgeClimate::sync_and_publish() {
   
   this->current_temperature = this->external_ambient_temperature_;
 
+  if (this->supports_swing_) {
+    this->swing_mode = this->swing_on_ ? climate::CLIMATE_SWING_VERTICAL : climate::CLIMATE_SWING_OFF;
+  }
+
   if (this->presets_enabled_) {
     if (this->custom_preset_ == "Auto" || this->custom_preset_ == "Manual") {
       this->set_custom_preset_(this->custom_preset_.c_str());
@@ -158,6 +162,7 @@ void OlimpiaBridgeClimate::setup() {
     this->on_ = this->state_.on;
     this->mode_ = this->state_.mode;
     this->fan_speed_ = this->state_.fan_speed;
+    this->swing_on_ = this->state_.swing_on;
     this->target_temperature = this->state_.target_temperature;
     this->action = this->state_.last_action;
     this->custom_preset_ = this->state_.custom_preset;
@@ -214,6 +219,11 @@ climate::ClimateTraits OlimpiaBridgeClimate::traits() {
     set_supported_custom_presets_compat(this, traits, 0);
   }
 
+  if (this->supports_swing_) {
+    traits.add_supported_swing_mode(climate::CLIMATE_SWING_OFF);
+    traits.add_supported_swing_mode(climate::CLIMATE_SWING_VERTICAL);
+  }
+
   return traits;
 }
 
@@ -268,6 +278,13 @@ void OlimpiaBridgeClimate::control(const climate::ClimateCall &call) {
     state_changed = true;
   }
 
+  // Handle swing mode change
+  if (this->supports_swing_ && call.get_swing_mode().has_value()) {
+    this->swing_on_ = (*call.get_swing_mode() == climate::CLIMATE_SWING_VERTICAL);
+    ESP_LOGI(TAG, "[%s] Swing set to %s", this->get_name().c_str(), this->swing_on_ ? "ON" : "OFF");
+    state_changed = true;
+  }
+
   // Handle custom preset change
   // Note: get_custom_preset() returns StringRef in ESPHome 2026.1.0+ (empty if not set)
   if (this->presets_enabled_ && !call.get_custom_preset().empty()) {
@@ -292,6 +309,7 @@ void OlimpiaBridgeClimate::save_state_to_flash() {
   this->state_.last_action = this->action;
   strncpy(this->state_.custom_preset, this->custom_preset_.c_str(), sizeof(this->state_.custom_preset) - 1);
   this->state_.last_ambient_temperature = this->external_ambient_temperature_;
+  this->state_.swing_on = this->swing_on_;
 
   if (this->pref_.save(&this->state_)) {
     ESP_LOGD(TAG, "[%s] Saved state to flash", this->get_name().c_str());
@@ -348,11 +366,21 @@ void OlimpiaBridgeClimate::write_control_registers_cycle(std::function<void()> c
           return;
         }
 
-        // Allow device time to process before action check
-        if (callback) {
-          this->set_timeout("valve_status_check", VALVE_STATUS_CHECK_DELAY_MS, [callback]() {
-            callback();
+        // Write swing register (reg 224) if device supports it, then invoke callback
+        if (this->supports_swing_) {
+          this->write_swing_register([this, callback]() {
+            if (callback) {
+              this->set_timeout("valve_status_check", VALVE_STATUS_CHECK_DELAY_MS, [callback]() {
+                callback();
+              });
+            }
           });
+        } else {
+          if (callback) {
+            this->set_timeout("valve_status_check", VALVE_STATUS_CHECK_DELAY_MS, [callback]() {
+              callback();
+            });
+          }
         }
       });
     });
@@ -513,6 +541,7 @@ void OlimpiaBridgeClimate::apply_last_known_state() {
   this->on_ = this->state_.on;
   this->mode_ = this->state_.mode;
   this->fan_speed_ = this->state_.fan_speed;
+  this->swing_on_ = this->state_.swing_on;
   this->target_temperature = this->state_.target_temperature;
   this->custom_preset_ = this->state_.custom_preset;
   ESP_LOGI(TAG, "[%s] Applying last known state from flash", this->get_name().c_str());
@@ -569,21 +598,25 @@ void OlimpiaBridgeClimate::restore_or_refresh_state() {
           float target = data102[0] * 0.1f;
           ESP_LOGD(TAG, "[%s] Read 102 → target temperature: %.1f°C", this->get_name().c_str(), target);
 
-          // --- Power-Loss Recovery ---
-          if (is_boot_cycle && parsed.mode == Mode::AUTO && std::abs(target - 22.0f) < 0.2f) {
-            ESP_LOGW(TAG, "[%s] Detected fallback state (AUTO + 22.0°C), restoring from flash", this->get_name().c_str());
-            this->apply_last_known_state();
+          // --- Boot Recovery: always enforce saved flash state on device ---
+          if (is_boot_cycle) {
+            bool device_reset = (parsed.mode == Mode::AUTO && std::abs(target - 22.0f) < 0.2f);
+            ESP_LOGI(TAG, "[%s] Boot: %s. Enforcing saved state → target=%.1f°C mode=%s swing=%s.",
+                     this->get_name().c_str(),
+                     device_reset ? "device in factory-default state" : "device has previous state",
+                     this->target_temperature, mode_to_string(this->mode_),
+                     this->swing_on_ ? "ON" : "OFF");
             this->write_control_registers_cycle([this]() {
-              this->restore_or_refresh_state(); // Re-sync after write
               this->component_state_ = ComponentState::RUNNING;
-              ESP_LOGI(TAG, "[%s] Boot recovery fallback applied. Component is RUNNING.", this->get_name().c_str());
+              this->update_climate_action_from_valve_status();
+              ESP_LOGI(TAG, "[%s] Boot complete, saved state applied to device. Component is RUNNING.", this->get_name().c_str());
             });
             return;
           }
 
-          // Set recovered target temperature
+          // Non-boot periodic refresh: sync from device
           this->target_temperature = target;
-          this->update_state_from_parsed(parsed);  // Update internal + publish to HA
+          this->update_state_from_parsed(parsed);
 
           ESP_LOGD(TAG, "[%s] Updated state → ON=%d MODE=%d FAN=%d target=%.1f°C",
                    this->get_name().c_str(), this->on_, static_cast<int>(this->mode_),
@@ -683,6 +716,47 @@ void OlimpiaBridgeClimate::loop() {
   //  float error_ratio = (100.0f * this->device_failed_requests_) / this->device_total_requests_;
   //  this->device_error_ratio_sensor_->publish_state(static_cast<int>(error_ratio + 0.5f));
   //}
+}
+
+// --- Write Swing Register (reg 224, bit 1) ---
+void OlimpiaBridgeClimate::write_swing_register(std::function<void()> callback) {
+  if (this->handler_ == nullptr) {
+    if (callback) callback();
+    return;
+  }
+  this->handler_->read_register(this->address_, 224, 1,
+    [this, callback](bool ok_r, const std::vector<uint16_t> &data) {
+      this->device_total_requests_++;
+      this->publish_device_error_ratio_if_enabled();
+      if (!ok_r || data.empty()) {
+        this->device_failed_requests_++;
+        this->publish_device_error_ratio_if_enabled();
+        ESP_LOGW(TAG, "[%s] Failed to read register 224 (swing)", this->get_name().c_str());
+        if (callback) callback();
+        return;
+      }
+      uint16_t current = data[0];
+      uint16_t desired = this->swing_on_ ? (current | 0x0002u) : (current & ~0x0002u);
+      if (desired == current) {
+        ESP_LOGD(TAG, "[%s] Swing already %s (reg224=0x%04X)", this->get_name().c_str(),
+                 this->swing_on_ ? "ON" : "OFF", current);
+        if (callback) callback();
+        return;
+      }
+      this->handler_->write_register(this->address_, 224, desired,
+        [this, callback](bool ok_w, const std::vector<uint16_t> &) {
+          this->device_total_requests_++;
+          this->publish_device_error_ratio_if_enabled();
+          if (!ok_w) {
+            this->device_failed_requests_++;
+            this->publish_device_error_ratio_if_enabled();
+            ESP_LOGW(TAG, "[%s] Failed to write register 224 (swing)", this->get_name().c_str());
+          } else {
+            ESP_LOGI(TAG, "[%s] Swing %s", this->get_name().c_str(), this->swing_on_ ? "ON" : "OFF");
+          }
+          if (callback) callback();
+        });
+    });
 }
 
 // --- Periodic Sync ---
