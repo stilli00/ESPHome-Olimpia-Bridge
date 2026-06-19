@@ -736,7 +736,7 @@ void OlimpiaBridgeClimate::write_swing_register(std::function<void()> callback) 
         return;
       }
       uint16_t current = data[0];
-      uint16_t desired = this->swing_on_ ? (current | 0x0002u) : (current & ~0x0002u);
+      uint16_t desired = this->swing_on_ ? (current | 0x0200u) : (current & ~0x0200u);
       if (desired == current) {
         ESP_LOGD(TAG, "[%s] Swing already %s (reg224=0x%04X)", this->get_name().c_str(),
                  this->swing_on_ ? "ON" : "OFF", current);
