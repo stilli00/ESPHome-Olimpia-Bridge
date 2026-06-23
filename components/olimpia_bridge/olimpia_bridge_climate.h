@@ -101,6 +101,16 @@ class OlimpiaBridgeClimate : public climate::Climate, public Component {
   void set_handler(ModbusAsciiHandler *handler) { this->handler_ = handler; }
   void set_water_temp_sensor(sensor::Sensor *sensor) { this->water_temp_sensor_ = sensor; }
   void set_error_ratio_sensor(sensor::Sensor *sensor) { this->device_error_ratio_sensor_ = sensor; }
+  void set_valve_status_register_sensor(sensor::Sensor *sensor) { this->valve_status_register_sensor_ = sensor; }
+  void set_valve_open_sensor(sensor::Sensor *sensor) { this->valve_open_sensor_ = sensor; }
+  void set_boiler_request_sensor(sensor::Sensor *sensor) { this->boiler_request_sensor_ = sensor; }
+  void set_chiller_request_sensor(sensor::Sensor *sensor) { this->chiller_request_sensor_ = sensor; }
+  void set_fan_target_register_sensor(sensor::Sensor *sensor) { this->fan_target_register_sensor_ = sensor; }
+  void set_fan_actual_register_sensor(sensor::Sensor *sensor) { this->fan_actual_register_sensor_ = sensor; }
+  void set_hysteresis_off_sensor(sensor::Sensor *sensor) { this->hysteresis_off_sensor_ = sensor; }
+  void set_hysteresis_on_sensor(sensor::Sensor *sensor) { this->hysteresis_on_sensor_ = sensor; }
+  void set_min_water_heating_sensor(sensor::Sensor *sensor) { this->min_water_heating_sensor_ = sensor; }
+  void set_max_water_cooling_sensor(sensor::Sensor *sensor) { this->max_water_cooling_sensor_ = sensor; }
   void set_external_ambient_temperature(float temp);
   void set_ambient_ema_alpha(float alpha) { this->ambient_ema_alpha_ = alpha; }
   void set_use_ema(bool use_ema) { this->use_ema_ = use_ema; }
@@ -122,6 +132,7 @@ class OlimpiaBridgeClimate : public climate::Climate, public Component {
   void restore_or_refresh_state();
   void update_climate_action_from_valve_status();
   void read_water_temperature();
+  void read_diagnostic_registers();
 
   // Register management
   uint16_t build_command_register(bool on, Mode mode, FanSpeed fan_speed);
@@ -140,6 +151,16 @@ class OlimpiaBridgeClimate : public climate::Climate, public Component {
   // Sensors
   sensor::Sensor *water_temp_sensor_{nullptr};
   sensor::Sensor *device_error_ratio_sensor_{nullptr};
+  sensor::Sensor *valve_status_register_sensor_{nullptr};
+  sensor::Sensor *valve_open_sensor_{nullptr};
+  sensor::Sensor *boiler_request_sensor_{nullptr};
+  sensor::Sensor *chiller_request_sensor_{nullptr};
+  sensor::Sensor *fan_target_register_sensor_{nullptr};
+  sensor::Sensor *fan_actual_register_sensor_{nullptr};
+  sensor::Sensor *hysteresis_off_sensor_{nullptr};
+  sensor::Sensor *hysteresis_on_sensor_{nullptr};
+  sensor::Sensor *min_water_heating_sensor_{nullptr};
+  sensor::Sensor *max_water_cooling_sensor_{nullptr};
 
   // Climate state
   float current_temperature_{NAN};

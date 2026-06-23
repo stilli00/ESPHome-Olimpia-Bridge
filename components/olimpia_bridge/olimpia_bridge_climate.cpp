@@ -694,6 +694,126 @@ void OlimpiaBridgeClimate::update_climate_action_from_valve_status() {
     });
 }
 
+// --- Diagnostic Registers ---
+void OlimpiaBridgeClimate::read_diagnostic_registers() {
+  if (this->handler_ == nullptr) return;
+
+  if (this->valve_status_register_sensor_ || this->valve_open_sensor_ ||
+      this->boiler_request_sensor_ || this->chiller_request_sensor_) {
+    this->handler_->read_register(this->address_, 9, 1,
+      [this](bool success, const std::vector<uint16_t> &data) {
+        this->device_total_requests_++;
+        if (!success || data.empty()) {
+          this->device_failed_requests_++;
+          this->publish_device_error_ratio_if_enabled();
+          ESP_LOGW(TAG, "[%s] Failed to read diagnostic register 9", this->get_name().c_str());
+          return;
+        }
+        this->publish_device_error_ratio_if_enabled();
+        const uint16_t reg9 = data[0];
+        const uint8_t high_byte = (reg9 >> 8) & 0xFF;
+        const bool ev1 = (high_byte & 0b01000000) != 0;
+        const bool boiler = (high_byte & 0b00100000) != 0;
+        const bool chiller = (high_byte & 0b00010000) != 0;
+
+        if (this->valve_status_register_sensor_) this->valve_status_register_sensor_->publish_state(reg9);
+        if (this->valve_open_sensor_) this->valve_open_sensor_->publish_state(ev1 ? 1.0f : 0.0f);
+        if (this->boiler_request_sensor_) this->boiler_request_sensor_->publish_state(boiler ? 1.0f : 0.0f);
+        if (this->chiller_request_sensor_) this->chiller_request_sensor_->publish_state(chiller ? 1.0f : 0.0f);
+      });
+  }
+
+  if (this->fan_target_register_sensor_) {
+    this->handler_->read_register(this->address_, 15, 1,
+      [this](bool success, const std::vector<uint16_t> &data) {
+        this->device_total_requests_++;
+        if (!success || data.empty()) {
+          this->device_failed_requests_++;
+          this->publish_device_error_ratio_if_enabled();
+          ESP_LOGW(TAG, "[%s] Failed to read diagnostic register 15", this->get_name().c_str());
+          return;
+        }
+        this->publish_device_error_ratio_if_enabled();
+        this->fan_target_register_sensor_->publish_state(data[0]);
+      });
+  }
+
+  if (this->fan_actual_register_sensor_) {
+    this->handler_->read_register(this->address_, 16, 1,
+      [this](bool success, const std::vector<uint16_t> &data) {
+        this->device_total_requests_++;
+        if (!success || data.empty()) {
+          this->device_failed_requests_++;
+          this->publish_device_error_ratio_if_enabled();
+          ESP_LOGW(TAG, "[%s] Failed to read diagnostic register 16", this->get_name().c_str());
+          return;
+        }
+        this->publish_device_error_ratio_if_enabled();
+        this->fan_actual_register_sensor_->publish_state(data[0]);
+      });
+  }
+
+  if (this->hysteresis_off_sensor_) {
+    this->handler_->read_register(this->address_, 204, 1,
+      [this](bool success, const std::vector<uint16_t> &data) {
+        this->device_total_requests_++;
+        if (!success || data.empty()) {
+          this->device_failed_requests_++;
+          this->publish_device_error_ratio_if_enabled();
+          ESP_LOGW(TAG, "[%s] Failed to read diagnostic register 204", this->get_name().c_str());
+          return;
+        }
+        this->publish_device_error_ratio_if_enabled();
+        this->hysteresis_off_sensor_->publish_state(data[0] / 10.0f);
+      });
+  }
+
+  if (this->hysteresis_on_sensor_) {
+    this->handler_->read_register(this->address_, 205, 1,
+      [this](bool success, const std::vector<uint16_t> &data) {
+        this->device_total_requests_++;
+        if (!success || data.empty()) {
+          this->device_failed_requests_++;
+          this->publish_device_error_ratio_if_enabled();
+          ESP_LOGW(TAG, "[%s] Failed to read diagnostic register 205", this->get_name().c_str());
+          return;
+        }
+        this->publish_device_error_ratio_if_enabled();
+        this->hysteresis_on_sensor_->publish_state(data[0] / 10.0f);
+      });
+  }
+
+  if (this->min_water_heating_sensor_) {
+    this->handler_->read_register(this->address_, 218, 1,
+      [this](bool success, const std::vector<uint16_t> &data) {
+        this->device_total_requests_++;
+        if (!success || data.empty()) {
+          this->device_failed_requests_++;
+          this->publish_device_error_ratio_if_enabled();
+          ESP_LOGW(TAG, "[%s] Failed to read diagnostic register 218", this->get_name().c_str());
+          return;
+        }
+        this->publish_device_error_ratio_if_enabled();
+        this->min_water_heating_sensor_->publish_state(data[0] / 10.0f);
+      });
+  }
+
+  if (this->max_water_cooling_sensor_) {
+    this->handler_->read_register(this->address_, 219, 1,
+      [this](bool success, const std::vector<uint16_t> &data) {
+        this->device_total_requests_++;
+        if (!success || data.empty()) {
+          this->device_failed_requests_++;
+          this->publish_device_error_ratio_if_enabled();
+          ESP_LOGW(TAG, "[%s] Failed to read diagnostic register 219", this->get_name().c_str());
+          return;
+        }
+        this->publish_device_error_ratio_if_enabled();
+        this->max_water_cooling_sensor_->publish_state(data[0] / 10.0f);
+      });
+  }
+}
+
 // --- Main Loop: Schedule Updates ---
 void OlimpiaBridgeClimate::loop() {
   const uint32_t now = millis();
@@ -770,8 +890,9 @@ void OlimpiaBridgeClimate::periodic_sync() {
     this->update_climate_action_from_valve_status();
   });
 
-  // Also, refresh the water temperature reading periodically.
+  // Also, refresh the water temperature reading and optional diagnostics periodically.
   this->read_water_temperature();
+  this->read_diagnostic_registers();
 }
 
 }  // namespace olimpia_bridge

@@ -23,6 +23,16 @@ CONF_DISABLE_FAN_QUIET = "disable_fan_quiet"
 CONF_USE_EMA = "use_ema"
 CONF_DEVICE_ERROR_RATIO_SENSOR = "device_error_ratio_sensor"
 CONF_SUPPORTS_SWING = "supports_swing"
+CONF_VALVE_STATUS_REGISTER_SENSOR = "valve_status_register_sensor"
+CONF_VALVE_OPEN_SENSOR = "valve_open_sensor"
+CONF_BOILER_REQUEST_SENSOR = "boiler_request_sensor"
+CONF_CHILLER_REQUEST_SENSOR = "chiller_request_sensor"
+CONF_FAN_TARGET_REGISTER_SENSOR = "fan_target_register_sensor"
+CONF_FAN_ACTUAL_REGISTER_SENSOR = "fan_actual_register_sensor"
+CONF_HYSTERESIS_OFF_SENSOR = "hysteresis_off_sensor"
+CONF_HYSTERESIS_ON_SENSOR = "hysteresis_on_sensor"
+CONF_MIN_WATER_HEATING_SENSOR = "min_water_heating_sensor"
+CONF_MAX_WATER_COOLING_SENSOR = "max_water_cooling_sensor"
 
 # --- Define C++ class bindings ---
 olimpia_bridge_ns = cg.esphome_ns.namespace("olimpia_bridge")
@@ -50,6 +60,51 @@ olimpia_bridge_climate_schema = climate.climate_schema(OlimpiaBridgeClimate).ext
     cv.Optional(CONF_SUPPORTS_SWING, default=False): cv.boolean,
     cv.Optional(CONF_DEVICE_ERROR_RATIO_SENSOR): sensor.sensor_schema(
         unit_of_measurement="%",
+        entity_category="diagnostic",
+    ),
+    cv.Optional(CONF_VALVE_STATUS_REGISTER_SENSOR): sensor.sensor_schema(
+        entity_category="diagnostic",
+    ),
+    cv.Optional(CONF_VALVE_OPEN_SENSOR): sensor.sensor_schema(
+        accuracy_decimals=0,
+        entity_category="diagnostic",
+    ),
+    cv.Optional(CONF_BOILER_REQUEST_SENSOR): sensor.sensor_schema(
+        accuracy_decimals=0,
+        entity_category="diagnostic",
+    ),
+    cv.Optional(CONF_CHILLER_REQUEST_SENSOR): sensor.sensor_schema(
+        accuracy_decimals=0,
+        entity_category="diagnostic",
+    ),
+    cv.Optional(CONF_FAN_TARGET_REGISTER_SENSOR): sensor.sensor_schema(
+        accuracy_decimals=0,
+        entity_category="diagnostic",
+    ),
+    cv.Optional(CONF_FAN_ACTUAL_REGISTER_SENSOR): sensor.sensor_schema(
+        accuracy_decimals=0,
+        entity_category="diagnostic",
+    ),
+    cv.Optional(CONF_HYSTERESIS_OFF_SENSOR): sensor.sensor_schema(
+        unit_of_measurement="°C",
+        accuracy_decimals=1,
+        entity_category="diagnostic",
+    ),
+    cv.Optional(CONF_HYSTERESIS_ON_SENSOR): sensor.sensor_schema(
+        unit_of_measurement="°C",
+        accuracy_decimals=1,
+        entity_category="diagnostic",
+    ),
+    cv.Optional(CONF_MIN_WATER_HEATING_SENSOR): sensor.sensor_schema(
+        unit_of_measurement="°C",
+        accuracy_decimals=1,
+        device_class="temperature",
+        entity_category="diagnostic",
+    ),
+    cv.Optional(CONF_MAX_WATER_COOLING_SENSOR): sensor.sensor_schema(
+        unit_of_measurement="°C",
+        accuracy_decimals=1,
+        device_class="temperature",
         entity_category="diagnostic",
     ),
 })
@@ -155,6 +210,23 @@ async def to_code(config):
         if CONF_DEVICE_ERROR_RATIO_SENSOR in climate_conf:
             device_error_sensor = await sensor.new_sensor(climate_conf[CONF_DEVICE_ERROR_RATIO_SENSOR])
             cg.add(climate_var.set_error_ratio_sensor(device_error_sensor))
+
+        optional_diagnostic_sensors = {
+            CONF_VALVE_STATUS_REGISTER_SENSOR: "set_valve_status_register_sensor",
+            CONF_VALVE_OPEN_SENSOR: "set_valve_open_sensor",
+            CONF_BOILER_REQUEST_SENSOR: "set_boiler_request_sensor",
+            CONF_CHILLER_REQUEST_SENSOR: "set_chiller_request_sensor",
+            CONF_FAN_TARGET_REGISTER_SENSOR: "set_fan_target_register_sensor",
+            CONF_FAN_ACTUAL_REGISTER_SENSOR: "set_fan_actual_register_sensor",
+            CONF_HYSTERESIS_OFF_SENSOR: "set_hysteresis_off_sensor",
+            CONF_HYSTERESIS_ON_SENSOR: "set_hysteresis_on_sensor",
+            CONF_MIN_WATER_HEATING_SENSOR: "set_min_water_heating_sensor",
+            CONF_MAX_WATER_COOLING_SENSOR: "set_max_water_cooling_sensor",
+        }
+        for conf_key, setter_name in optional_diagnostic_sensors.items():
+            if conf_key in climate_conf:
+                diag_sensor = await sensor.new_sensor(climate_conf[conf_key])
+                cg.add(getattr(climate_var, setter_name)(diag_sensor))
 
     # Configure error ratio sensor if present
     if "error_ratio_sensor" in config:
