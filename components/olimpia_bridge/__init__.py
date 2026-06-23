@@ -78,11 +78,15 @@ olimpia_bridge_climate_schema = climate.climate_schema(OlimpiaBridgeClimate).ext
         entity_category="diagnostic",
     ),
     cv.Optional(CONF_FAN_TARGET_REGISTER_SENSOR): sensor.sensor_schema(
+        unit_of_measurement="rpm",
         accuracy_decimals=0,
+        state_class="measurement",
         entity_category="diagnostic",
     ),
     cv.Optional(CONF_FAN_ACTUAL_REGISTER_SENSOR): sensor.sensor_schema(
+        unit_of_measurement="rpm",
         accuracy_decimals=0,
+        state_class="measurement",
         entity_category="diagnostic",
     ),
     cv.Optional(CONF_HYSTERESIS_OFF_SENSOR): sensor.sensor_schema(
