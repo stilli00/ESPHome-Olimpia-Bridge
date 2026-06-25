@@ -150,6 +150,70 @@ uint16_t OlimpiaBridgeClimate::build_command_register(bool on, Mode mode, FanSpe
   return reg;
 }
 
+// --- Saved-state validation helpers ---
+uint32_t OlimpiaBridgeClimate::calculate_saved_state_checksum_(const SavedState &state) const {
+  uint32_t hash = 2166136261u;
+  auto mix = [&hash](uint32_t value) {
+    hash ^= value;
+    hash *= 16777619u;
+  };
+
+  mix(state.magic);
+  mix(state.version);
+  mix(state.on ? 1u : 0u);
+  mix(static_cast<uint32_t>(state.mode));
+  mix(static_cast<uint32_t>(state.fan_speed));
+  mix(static_cast<uint32_t>(std::lround(state.target_temperature * 10.0f)));
+  mix(static_cast<uint32_t>(state.last_action));
+  for (char c : state.custom_preset) {
+    mix(static_cast<uint8_t>(c));
+  }
+  if (std::isfinite(state.last_ambient_temperature)) {
+    mix(static_cast<uint32_t>(std::lround(state.last_ambient_temperature * 10.0f)));
+  } else {
+    mix(0xFFFFFFFFu);
+  }
+  mix(state.swing_on ? 1u : 0u);
+  return hash;
+}
+
+bool OlimpiaBridgeClimate::is_saved_state_valid_(const SavedState &state) const {
+  if (state.magic != SAVED_STATE_MAGIC || state.version != SAVED_STATE_VERSION) {
+    return false;
+  }
+  if (state.checksum != this->calculate_saved_state_checksum_(state)) {
+    return false;
+  }
+  if (state.mode != Mode::AUTO && state.mode != Mode::HEATING && state.mode != Mode::COOLING) {
+    return false;
+  }
+  if (state.fan_speed != FanSpeed::AUTO && state.fan_speed != FanSpeed::MIN &&
+      state.fan_speed != FanSpeed::NIGHT && state.fan_speed != FanSpeed::MAX) {
+    return false;
+  }
+  if (!std::isfinite(state.target_temperature) || state.target_temperature < 5.0f || state.target_temperature > 40.0f) {
+    return false;
+  }
+  if (std::isfinite(state.last_ambient_temperature) &&
+      (state.last_ambient_temperature < -30.0f || state.last_ambient_temperature > 60.0f)) {
+    return false;
+  }
+  return true;
+}
+
+void OlimpiaBridgeClimate::apply_saved_state_(const SavedState &state) {
+  this->on_ = state.on;
+  this->mode_ = state.mode;
+  this->fan_speed_ = state.fan_speed;
+  this->swing_on_ = state.swing_on;
+  this->target_temperature = state.target_temperature;
+  this->action = state.last_action;
+  this->custom_preset_ = state.custom_preset;
+  this->external_ambient_temperature_ = state.last_ambient_temperature;
+  this->current_temperature = state.last_ambient_temperature;
+  this->using_fallback_external_temp_ = std::isfinite(state.last_ambient_temperature);
+}
+
 // --- Setup ---
 void OlimpiaBridgeClimate::setup() {
   ESP_LOGCONFIG(TAG, "[%s] Setting up Olimpia Bridge Climate...", this->get_name().c_str());
@@ -157,21 +221,17 @@ void OlimpiaBridgeClimate::setup() {
 
   // Initialize preferences storage
   this->pref_ = global_preferences->make_preference<SavedState>(this->get_object_id_hash());
-  if (this->pref_.load(&this->state_)) {
-    ESP_LOGI(TAG, "[%s] Restored state from flash", this->get_name().c_str());
-    this->on_ = this->state_.on;
-    this->mode_ = this->state_.mode;
-    this->fan_speed_ = this->state_.fan_speed;
-    this->swing_on_ = this->state_.swing_on;
-    this->target_temperature = this->state_.target_temperature;
-    this->action = this->state_.last_action;
-    this->custom_preset_ = this->state_.custom_preset;
-    this->external_ambient_temperature_ = this->state_.last_ambient_temperature;
-    this->current_temperature = this->state_.last_ambient_temperature;
-    this->using_fallback_external_temp_ = true;
+  if (this->pref_.load(&this->state_) && this->is_saved_state_valid_(this->state_)) {
+    this->has_valid_saved_state_ = true;
+    this->apply_saved_state_(this->state_);
+    ESP_LOGI(TAG, "[%s] Restored valid state from flash → power=%s mode=%s fan=%s target=%.1f°C",
+             this->get_name().c_str(), this->on_ ? "ON" : "OFF", mode_to_string(this->mode_),
+             fan_speed_to_string(this->fan_speed_), this->target_temperature);
   } else {
-    ESP_LOGI(TAG, "[%s] No saved state found, using defaults.", this->get_name().c_str());
-    this->target_temperature = 22.0f; // Restore default target temperature
+    this->has_valid_saved_state_ = false;
+    this->target_temperature = 22.0f;
+    ESP_LOGW(TAG, "[%s] No valid saved state found. Boot will sync from device instead of writing defaults.",
+             this->get_name().c_str());
   }
 
   // Read water temp from device
@@ -302,16 +362,22 @@ void OlimpiaBridgeClimate::control(const climate::ClimateCall &call) {
 
 // --- Save State to Flash ---
 void OlimpiaBridgeClimate::save_state_to_flash() {
+  this->state_ = SavedState{};
+  this->state_.magic = SAVED_STATE_MAGIC;
+  this->state_.version = SAVED_STATE_VERSION;
   this->state_.on = this->on_;
   this->state_.mode = this->mode_;
   this->state_.fan_speed = this->fan_speed_;
   this->state_.target_temperature = this->target_temperature;
   this->state_.last_action = this->action;
   strncpy(this->state_.custom_preset, this->custom_preset_.c_str(), sizeof(this->state_.custom_preset) - 1);
+  this->state_.custom_preset[sizeof(this->state_.custom_preset) - 1] = '\0';
   this->state_.last_ambient_temperature = this->external_ambient_temperature_;
   this->state_.swing_on = this->swing_on_;
+  this->state_.checksum = this->calculate_saved_state_checksum_(this->state_);
 
   if (this->pref_.save(&this->state_)) {
+    this->has_valid_saved_state_ = true;
     ESP_LOGD(TAG, "[%s] Saved state to flash", this->get_name().c_str());
   } else {
     ESP_LOGW(TAG, "[%s] Failed to save state to flash", this->get_name().c_str());
@@ -394,8 +460,11 @@ void OlimpiaBridgeClimate::update_state_from_parsed(const ParsedState &parsed) {
   this->mode_ = parsed.mode;
   this->fan_speed_ = parsed.fan_speed;
 
-  // Always restore the preset from flash, since the device does not store it
-  this->custom_preset_ = this->state_.custom_preset;
+  // Restore the preset from flash only when the saved state was validated;
+  // the device does not store presets, and invalid flash bytes may not be null-terminated.
+  if (this->has_valid_saved_state_) {
+    this->custom_preset_ = this->state_.custom_preset;
+  }
 
   ESP_LOGD(TAG, "[%s] Updated state from reg101: Power: %s | Mode: %s | Fan: %s | Preset: %s | Target: %.1f°C | Ambient: %.1f°C",
            this->get_name().c_str(),
@@ -538,13 +607,12 @@ void OlimpiaBridgeClimate::read_water_temperature() {
 
 // --- Restore Saved State from Flash ---
 void OlimpiaBridgeClimate::apply_last_known_state() {
-  this->on_ = this->state_.on;
-  this->mode_ = this->state_.mode;
-  this->fan_speed_ = this->state_.fan_speed;
-  this->swing_on_ = this->state_.swing_on;
-  this->target_temperature = this->state_.target_temperature;
-  this->custom_preset_ = this->state_.custom_preset;
-  ESP_LOGI(TAG, "[%s] Applying last known state from flash", this->get_name().c_str());
+  if (!this->is_saved_state_valid_(this->state_)) {
+    ESP_LOGW(TAG, "[%s] Refusing to apply invalid saved state from flash", this->get_name().c_str());
+    return;
+  }
+  this->apply_saved_state_(this->state_);
+  ESP_LOGI(TAG, "[%s] Applying validated last known state from flash", this->get_name().c_str());
 }
 
 // --- Boot/Recovery State Restoration ---
@@ -598,19 +666,32 @@ void OlimpiaBridgeClimate::restore_or_refresh_state() {
           float target = data102[0] * 0.1f;
           ESP_LOGD(TAG, "[%s] Read 102 → target temperature: %.1f°C", this->get_name().c_str(), target);
 
-          // --- Boot Recovery: always enforce saved flash state on device ---
+          // --- Boot Recovery ---
           if (is_boot_cycle) {
             bool device_reset = (parsed.mode == Mode::AUTO && std::abs(target - 22.0f) < 0.2f);
-            ESP_LOGI(TAG, "[%s] Boot: %s. Enforcing saved state → target=%.1f°C mode=%s swing=%s.",
-                     this->get_name().c_str(),
-                     device_reset ? "device in factory-default state" : "device has previous state",
-                     this->target_temperature, mode_to_string(this->mode_),
-                     this->swing_on_ ? "ON" : "OFF");
-            this->write_control_registers_cycle([this]() {
+
+            if (this->has_valid_saved_state_) {
+              ESP_LOGI(TAG, "[%s] Boot: %s. Enforcing validated saved state → target=%.1f°C mode=%s fan=%s swing=%s.",
+                       this->get_name().c_str(),
+                       device_reset ? "device in factory-default state" : "device has previous state",
+                       this->target_temperature, mode_to_string(this->mode_), fan_speed_to_string(this->fan_speed_),
+                       this->swing_on_ ? "ON" : "OFF");
+              this->write_control_registers_cycle([this]() {
+                this->component_state_ = ComponentState::RUNNING;
+                this->update_climate_action_from_valve_status();
+                ESP_LOGI(TAG, "[%s] Boot complete, validated saved state applied to device. Component is RUNNING.", this->get_name().c_str());
+              });
+            } else {
+              ESP_LOGW(TAG, "[%s] Boot: no valid saved state. Preserving device state from registers instead of writing default off/22 → ON=%d mode=%s fan=%s target=%.1f°C",
+                       this->get_name().c_str(), parsed.on, mode_to_string(parsed.mode),
+                       fan_speed_to_string(parsed.fan_speed), target);
+              this->target_temperature = target;
+              this->update_state_from_parsed(parsed);
+              this->save_state_to_flash();
               this->component_state_ = ComponentState::RUNNING;
               this->update_climate_action_from_valve_status();
-              ESP_LOGI(TAG, "[%s] Boot complete, saved state applied to device. Component is RUNNING.", this->get_name().c_str());
-            });
+              ESP_LOGI(TAG, "[%s] Boot complete, device state adopted and saved. Component is RUNNING.", this->get_name().c_str());
+            }
             return;
           }
 
