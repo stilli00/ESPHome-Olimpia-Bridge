@@ -1,6 +1,7 @@
 #pragma once
 
 #include <cmath>  // Required for NAN
+#include <cstdint>
 #include "esphome/core/preferences.h"
 #include "esphome/components/climate/climate.h"
 #include "esphome/components/sensor/sensor.h"
@@ -50,6 +51,8 @@ struct ParsedState {
 
 // --- Persisted state structure ---
 struct SavedState {
+  uint32_t magic;
+  uint16_t version;
   bool on;
   Mode mode;
   FanSpeed fan_speed;
@@ -58,6 +61,7 @@ struct SavedState {
   char custom_preset[16];
   float last_ambient_temperature;
   bool swing_on;
+  uint32_t checksum;
 };
 
 // --- Utility to decode register 101 ---
@@ -180,8 +184,14 @@ class OlimpiaBridgeClimate : public climate::Climate, public Component {
   bool supports_swing_{false};
 
   // Persistence
+  static constexpr uint32_t SAVED_STATE_MAGIC = 0x4F424932;  // "OBI2"
+  static constexpr uint16_t SAVED_STATE_VERSION = 2;
   ESPPreferenceObject pref_;
   SavedState state_{};
+  bool has_valid_saved_state_{false};
+  uint32_t calculate_saved_state_checksum_(const SavedState &state) const;
+  bool is_saved_state_valid_(const SavedState &state) const;
+  void apply_saved_state_(const SavedState &state);
 
   // Custom virtual presets
   std::string custom_preset_{"Auto"};
