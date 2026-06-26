@@ -115,6 +115,12 @@ class OlimpiaBridgeClimate : public climate::Climate, public Component {
   void set_hysteresis_on_sensor(sensor::Sensor *sensor) { this->hysteresis_on_sensor_ = sensor; }
   void set_min_water_heating_sensor(sensor::Sensor *sensor) { this->min_water_heating_sensor_ = sensor; }
   void set_max_water_cooling_sensor(sensor::Sensor *sensor) { this->max_water_cooling_sensor_ = sensor; }
+  void set_fan_auto_min_cooling_sensor(sensor::Sensor *sensor) { this->fan_auto_min_cooling_sensor_ = sensor; }
+  void set_fan_auto_min_heating_sensor(sensor::Sensor *sensor) { this->fan_auto_min_heating_sensor_ = sensor; }
+  void set_fan_auto_max_cooling_sensor(sensor::Sensor *sensor) { this->fan_auto_max_cooling_sensor_ = sensor; }
+  void set_fan_auto_max_heating_sensor(sensor::Sensor *sensor) { this->fan_auto_max_heating_sensor_ = sensor; }
+  void set_fan_night_mode_sensor(sensor::Sensor *sensor) { this->fan_night_mode_sensor_ = sensor; }
+  void set_fan_max_mode_sensor(sensor::Sensor *sensor) { this->fan_max_mode_sensor_ = sensor; }
   void set_external_ambient_temperature(float temp);
   void set_ambient_ema_alpha(float alpha) { this->ambient_ema_alpha_ = alpha; }
   void set_use_ema(bool use_ema) { this->use_ema_ = use_ema; }
@@ -165,6 +171,12 @@ class OlimpiaBridgeClimate : public climate::Climate, public Component {
   sensor::Sensor *hysteresis_on_sensor_{nullptr};
   sensor::Sensor *min_water_heating_sensor_{nullptr};
   sensor::Sensor *max_water_cooling_sensor_{nullptr};
+  sensor::Sensor *fan_auto_min_cooling_sensor_{nullptr};
+  sensor::Sensor *fan_auto_min_heating_sensor_{nullptr};
+  sensor::Sensor *fan_auto_max_cooling_sensor_{nullptr};
+  sensor::Sensor *fan_auto_max_heating_sensor_{nullptr};
+  sensor::Sensor *fan_night_mode_sensor_{nullptr};
+  sensor::Sensor *fan_max_mode_sensor_{nullptr};
 
   // Climate state
   float current_temperature_{NAN};

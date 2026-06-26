@@ -99,7 +99,7 @@ void OlimpiaBridgeClimate::sync_and_publish() {
     this->mode = climate::CLIMATE_MODE_OFF;
     this->fan_mode = get_fan_speed_info(this->fan_speed_).climate_fan_mode; // Fan mode is still relevant when off
   }
-  
+
   this->current_temperature = this->external_ambient_temperature_;
 
   if (this->supports_swing_) {
@@ -474,7 +474,7 @@ void OlimpiaBridgeClimate::update_state_from_parsed(const ParsedState &parsed) {
            presets_to_uppercase(this->custom_preset_).c_str(),
            this->target_temperature,
            this->current_temperature);
-  
+
   // Update action and publish state to HA
   this->update_climate_action_from_valve_status();
 }
@@ -893,6 +893,29 @@ void OlimpiaBridgeClimate::read_diagnostic_registers() {
         this->max_water_cooling_sensor_->publish_state(data[0] / 10.0f);
       });
   }
+
+  auto read_fan_setting_register = [this](sensor::Sensor *sensor, uint16_t reg) {
+    if (!sensor) return;
+    this->handler_->read_register(this->address_, reg, 1,
+      [this, sensor, reg](bool success, const std::vector<uint16_t> &data) {
+        this->device_total_requests_++;
+        if (!success || data.empty()) {
+          this->device_failed_requests_++;
+          this->publish_device_error_ratio_if_enabled();
+          ESP_LOGW(TAG, "[%s] Failed to read fan setting register %u", this->get_name().c_str(), reg);
+          return;
+        }
+        this->publish_device_error_ratio_if_enabled();
+        sensor->publish_state(data[0]);
+      });
+  };
+
+  read_fan_setting_register(this->fan_auto_min_cooling_sensor_, 210);
+  read_fan_setting_register(this->fan_auto_min_heating_sensor_, 211);
+  read_fan_setting_register(this->fan_auto_max_cooling_sensor_, 212);
+  read_fan_setting_register(this->fan_auto_max_heating_sensor_, 213);
+  read_fan_setting_register(this->fan_night_mode_sensor_, 215);
+  read_fan_setting_register(this->fan_max_mode_sensor_, 216);
 }
 
 // --- Main Loop: Schedule Updates ---

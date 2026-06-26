@@ -33,6 +33,12 @@ CONF_HYSTERESIS_OFF_SENSOR = "hysteresis_off_sensor"
 CONF_HYSTERESIS_ON_SENSOR = "hysteresis_on_sensor"
 CONF_MIN_WATER_HEATING_SENSOR = "min_water_heating_sensor"
 CONF_MAX_WATER_COOLING_SENSOR = "max_water_cooling_sensor"
+CONF_FAN_AUTO_MIN_COOLING_SENSOR = "fan_auto_min_cooling_sensor"
+CONF_FAN_AUTO_MIN_HEATING_SENSOR = "fan_auto_min_heating_sensor"
+CONF_FAN_AUTO_MAX_COOLING_SENSOR = "fan_auto_max_cooling_sensor"
+CONF_FAN_AUTO_MAX_HEATING_SENSOR = "fan_auto_max_heating_sensor"
+CONF_FAN_NIGHT_MODE_SENSOR = "fan_night_mode_sensor"
+CONF_FAN_MAX_MODE_SENSOR = "fan_max_mode_sensor"
 
 # --- Define C++ class bindings ---
 olimpia_bridge_ns = cg.esphome_ns.namespace("olimpia_bridge")
@@ -109,6 +115,42 @@ olimpia_bridge_climate_schema = climate.climate_schema(OlimpiaBridgeClimate).ext
         unit_of_measurement="°C",
         accuracy_decimals=1,
         device_class="temperature",
+        entity_category="diagnostic",
+    ),
+    cv.Optional(CONF_FAN_AUTO_MIN_COOLING_SENSOR): sensor.sensor_schema(
+        unit_of_measurement="rpm",
+        accuracy_decimals=0,
+        state_class="measurement",
+        entity_category="diagnostic",
+    ),
+    cv.Optional(CONF_FAN_AUTO_MIN_HEATING_SENSOR): sensor.sensor_schema(
+        unit_of_measurement="rpm",
+        accuracy_decimals=0,
+        state_class="measurement",
+        entity_category="diagnostic",
+    ),
+    cv.Optional(CONF_FAN_AUTO_MAX_COOLING_SENSOR): sensor.sensor_schema(
+        unit_of_measurement="rpm",
+        accuracy_decimals=0,
+        state_class="measurement",
+        entity_category="diagnostic",
+    ),
+    cv.Optional(CONF_FAN_AUTO_MAX_HEATING_SENSOR): sensor.sensor_schema(
+        unit_of_measurement="rpm",
+        accuracy_decimals=0,
+        state_class="measurement",
+        entity_category="diagnostic",
+    ),
+    cv.Optional(CONF_FAN_NIGHT_MODE_SENSOR): sensor.sensor_schema(
+        unit_of_measurement="rpm",
+        accuracy_decimals=0,
+        state_class="measurement",
+        entity_category="diagnostic",
+    ),
+    cv.Optional(CONF_FAN_MAX_MODE_SENSOR): sensor.sensor_schema(
+        unit_of_measurement="rpm",
+        accuracy_decimals=0,
+        state_class="measurement",
         entity_category="diagnostic",
     ),
 })
@@ -226,6 +268,12 @@ async def to_code(config):
             CONF_HYSTERESIS_ON_SENSOR: "set_hysteresis_on_sensor",
             CONF_MIN_WATER_HEATING_SENSOR: "set_min_water_heating_sensor",
             CONF_MAX_WATER_COOLING_SENSOR: "set_max_water_cooling_sensor",
+            CONF_FAN_AUTO_MIN_COOLING_SENSOR: "set_fan_auto_min_cooling_sensor",
+            CONF_FAN_AUTO_MIN_HEATING_SENSOR: "set_fan_auto_min_heating_sensor",
+            CONF_FAN_AUTO_MAX_COOLING_SENSOR: "set_fan_auto_max_cooling_sensor",
+            CONF_FAN_AUTO_MAX_HEATING_SENSOR: "set_fan_auto_max_heating_sensor",
+            CONF_FAN_NIGHT_MODE_SENSOR: "set_fan_night_mode_sensor",
+            CONF_FAN_MAX_MODE_SENSOR: "set_fan_max_mode_sensor",
         }
         for conf_key, setter_name in optional_diagnostic_sensors.items():
             if conf_key in climate_conf:
