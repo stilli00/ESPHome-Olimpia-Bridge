@@ -1,9 +1,8 @@
-# Casa Tilli - Camera Matrimoniale fan-speed baseline
+# Fan-speed baseline example
 
 Date: 2026-06-26
-Device: `fancoil-camera-matrimoniale`
-Climate entity: `climate.fancoil_camera_matrimoniale_fancoil_camera_matrimoniale`
-Diagnostic sensor: `sensor.fancoil_camera_matrimoniale_camera_matrimoniale_fan_actual_register`
+Device: test fancoil
+Diagnostic sensor: fan actual register / register 16
 
 ## Test conditions
 
@@ -27,7 +26,7 @@ Diagnostic sensor: `sensor.fancoil_camera_matrimoniale_camera_matrimoniale_fan_a
 
 - `quiet` and `low` are effectively identical on this fancoil under these conditions.
 - `high` is clearly separated.
-- `auto` modulates between low and high; with strong cooling demand it settled around 859 rpm.
+- `auto` modulates between low and high; with strong demand it settled around 859 rpm.
 
 ## Goal
 

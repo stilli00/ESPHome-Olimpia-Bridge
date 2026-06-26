@@ -1,9 +1,8 @@
-# Casa Tilli - Camera Matrimoniale fan-speed trials
+# Fan-speed trials example
 
 Date: 2026-06-26
-Device: `fancoil-camera-matrimoniale`
-Climate entity: `climate.fancoil_camera_matrimoniale_fancoil_camera_matrimoniale`
-Diagnostic sensor: `sensor.fancoil_camera_matrimoniale_camera_matrimoniale_fan_actual_register`
+Device: test fancoil
+Diagnostic sensor: fan actual register / register 16
 
 ## Test conditions
 
@@ -80,7 +79,7 @@ Conclusion: lowering 215 does not differentiate quiet from low. Quiet/low remain
 | high | 1132 | High remains high |
 | auto | 792 | Auto remains modulatable |
 
-## Final values left on Camera Matrimoniale
+## Final values left on the test fancoil
 
 | Register | Value | Notes |
 |---:|---:|---|
@@ -101,7 +100,5 @@ Fan mode was returned to `auto` after the test.
 ## Recommendation
 
 For a quieter night/minimum speed, use `reg 210 = 450` or, more conservatively, `reg 210 = 480`.
-
-Current experimental setting left in place: `reg 210 = 450`, `reg 215 = 450`.
 
 If long-term testing shows unreliable fan start, restore `reg 210` to `480` first.

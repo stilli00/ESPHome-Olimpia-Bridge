@@ -35,7 +35,7 @@ This note records the reverse-engineered fan-speed related registers used by the
    - `fan_actual_register` sensor, register 16
 6. Restore original values immediately if the fan does not start reliably or the board behaves unexpectedly.
 
-## Goal for Casa Tilli
+## Tuning goal example
 
 Differentiate preset speeds more clearly, especially lowering QUIET/NIGHT slightly while keeping MIN/LOW and AUTO stable.
 
