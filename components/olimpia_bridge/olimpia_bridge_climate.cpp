@@ -252,7 +252,9 @@ climate::ClimateTraits OlimpiaBridgeClimate::traits() {
   // Conditionally expose AUTO mode based on config
   traits.add_supported_mode(climate::CLIMATE_MODE_OFF);
   traits.add_supported_mode(climate::CLIMATE_MODE_COOL);
-  traits.add_supported_mode(climate::CLIMATE_MODE_HEAT);
+  if (!this->disable_mode_heating_) {
+    traits.add_supported_mode(climate::CLIMATE_MODE_HEAT);
+  }
   if (!this->disable_mode_auto_) {
     traits.add_supported_mode(climate::CLIMATE_MODE_AUTO);
   }
