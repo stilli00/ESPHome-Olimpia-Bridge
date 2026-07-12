@@ -122,6 +122,7 @@ class OlimpiaBridgeClimate : public climate::Climate, public Component {
   void set_max_temperature(float max_temp) { this->max_temperature_ = max_temp; }
   void set_target_temperature_step(float step) { this->target_temperature_step_ = step; }
   void set_disable_mode_auto(bool disable) { this->disable_mode_auto_ = disable; }
+  void set_disable_mode_heating(bool disable) { this->disable_mode_heating_ = disable; }
   void set_disable_fan_quiet(bool disable) { this->disable_fan_quiet_ = disable; }
   void set_presets_enabled(bool enabled) { this->presets_enabled_ = enabled; }
   void set_supports_swing(bool supports) { this->supports_swing_ = supports; }
@@ -197,8 +198,9 @@ class OlimpiaBridgeClimate : public climate::Climate, public Component {
   std::string custom_preset_{"Auto"};
   bool presets_enabled_ = true;
 
-  // Disable AUTO mode and QUIET fan in HA
+  // Disable modes and fan modes in HA
   bool disable_mode_auto_ = false;
+  bool disable_mode_heating_ = false;
   bool disable_fan_quiet_ = false;
 
   // External Temperature Management
