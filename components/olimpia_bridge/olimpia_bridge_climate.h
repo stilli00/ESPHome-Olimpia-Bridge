@@ -168,7 +168,7 @@ class OlimpiaBridgeClimate : public climate::Climate, public Component {
   void write_control_registers_cycle(std::function<void(bool)> callback = nullptr);
   void perform_control_registers_cycle_(uint8_t retries_left);
   void verify_control_registers_(uint16_t expected_reg101, uint16_t expected_reg102,
-                                 std::function<void(bool)> callback);
+                                 std::function<void(bool)> callback, bool report_mismatch = true);
   void retry_or_finish_control_cycle_(uint8_t retries_left);
   void complete_control_cycle_(bool success);
   void write_swing_register(std::function<void()> callback = nullptr);

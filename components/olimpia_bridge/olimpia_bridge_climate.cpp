@@ -573,15 +573,18 @@ void OlimpiaBridgeClimate::perform_control_registers_cycle_(uint8_t retries_left
 }
 
 void OlimpiaBridgeClimate::verify_control_registers_(uint16_t expected_reg101, uint16_t expected_reg102,
-                                                      std::function<void(bool)> callback) {
+                                                      std::function<void(bool)> callback,
+                                                      bool report_mismatch) {
   this->handler_->read_register(
       this->address_, 101, 1,
-      [this, expected_reg101, expected_reg102, callback](bool ok101, const std::vector<uint16_t> &data101) {
+      [this, expected_reg101, expected_reg102, callback, report_mismatch](
+          bool ok101, const std::vector<uint16_t> &data101) {
         this->device_total_requests_++;
         if (!ok101 || data101.empty()) {
           this->device_failed_requests_++;
           this->publish_device_error_ratio_if_enabled();
-          if (this->control_mismatch_sensor_) this->control_mismatch_sensor_->publish_state(1.0f);
+          if (report_mismatch && this->control_mismatch_sensor_)
+            this->control_mismatch_sensor_->publish_state(1.0f);
           ESP_LOGW(TAG, "[%s] Failed to read back register 101", this->get_name().c_str());
           if (callback) callback(false);
           return;
@@ -595,13 +598,14 @@ void OlimpiaBridgeClimate::verify_control_registers_(uint16_t expected_reg101, u
 
         this->handler_->read_register(
             this->address_, 102, 1,
-            [this, expected_reg101, expected_reg102, actual_reg101, callback](
+            [this, expected_reg101, expected_reg102, actual_reg101, callback, report_mismatch](
                 bool ok102, const std::vector<uint16_t> &data102) {
               this->device_total_requests_++;
               if (!ok102 || data102.empty()) {
                 this->device_failed_requests_++;
                 this->publish_device_error_ratio_if_enabled();
-                if (this->control_mismatch_sensor_) this->control_mismatch_sensor_->publish_state(1.0f);
+                if (report_mismatch && this->control_mismatch_sensor_)
+                  this->control_mismatch_sensor_->publish_state(1.0f);
                 ESP_LOGW(TAG, "[%s] Failed to read back register 102", this->get_name().c_str());
                 if (callback) callback(false);
                 return;
@@ -625,19 +629,25 @@ void OlimpiaBridgeClimate::verify_control_registers_(uint16_t expected_reg101, u
               const bool reg102_matches = actual_reg102 == expected_reg102;
               const bool verified = reg101_matches && reg102_matches;
 
-              if (this->control_mismatch_sensor_) {
+              if (this->control_mismatch_sensor_ && (verified || report_mismatch)) {
                 this->control_mismatch_sensor_->publish_state(verified ? 0.0f : 1.0f);
               }
 
-              if (!verified) {
+              if (!verified && report_mismatch) {
                 ESP_LOGE(TAG,
                          "[%s] Control readback mismatch: reg101 expected=0x%04X actual=0x%04X mask=0x%04X; "
                          "reg102 expected=%u actual=%u",
                          this->get_name().c_str(), expected_reg101, actual_reg101, reg101_mask,
                          expected_reg102, actual_reg102);
-              } else {
+              } else if (verified) {
                 ESP_LOGD(TAG, "[%s] Control readback verified: reg101=0x%04X mask=0x%04X reg102=%u",
                          this->get_name().c_str(), actual_reg101, reg101_mask, actual_reg102);
+              } else {
+                ESP_LOGD(TAG,
+                         "[%s] Read-only standby check found drift: reg101 expected=0x%04X actual=0x%04X "
+                         "mask=0x%04X; reg102 expected=%u actual=%u",
+                         this->get_name().c_str(), expected_reg101, actual_reg101, reg101_mask,
+                         expected_reg102, actual_reg102);
               }
 
               if (callback) callback(verified);
@@ -1254,18 +1264,66 @@ void OlimpiaBridgeClimate::write_swing_register(std::function<void()> callback) 
 void OlimpiaBridgeClimate::periodic_sync() {
   ESP_LOGD(TAG, "[%s] Starting periodic sync...", this->get_name().c_str());
 
+  auto read_periodic_diagnostics = [this]() {
+    this->update_climate_action_from_valve_status();
+    this->read_water_temperature();
+    this->read_diagnostic_registers();
+  };
+
+  // A repeated 101 -> 102 -> 103 write while STBY can wake the physical fan
+  // and EV1 valve on some Olimpia controllers, even when all values are
+  // unchanged. While commanded OFF, first compare 101/102 in read-only mode.
+  // Re-assert the complete transaction only if the controller drifted or a
+  // read failed; this still recovers a controller-only reset safely.
+  if (!this->on_) {
+    if (this->control_cycle_in_progress_) {
+      ESP_LOGD(TAG, "[%s] Standby check skipped: a control transaction is already running",
+               this->get_name().c_str());
+      return;
+    }
+
+    const uint16_t expected_reg101 = this->get_status_register();
+    const uint16_t expected_reg102 = static_cast<uint16_t>(std::lround(this->target_temperature * 10.0f));
+    this->verify_control_registers_(
+        expected_reg101, expected_reg102,
+        [this, read_periodic_diagnostics](bool matches) {
+          // A Home Assistant command may have started while the asynchronous
+          // read-only check was in flight. Its serialized transaction owns the
+          // bus and will publish the resulting state.
+          if (this->on_ || this->control_cycle_in_progress_) {
+            ESP_LOGD(TAG, "[%s] Standby check superseded by a new control command",
+                     this->get_name().c_str());
+            return;
+          }
+
+          if (matches) {
+            ESP_LOGD(TAG, "[%s] Standby state already matches; periodic write skipped",
+                     this->get_name().c_str());
+            read_periodic_diagnostics();
+            return;
+          }
+
+          ESP_LOGW(TAG, "[%s] Standby state drifted; re-asserting the saved control state",
+                   this->get_name().c_str());
+          this->write_control_registers_cycle([this, read_periodic_diagnostics](bool verified) {
+            if (!verified) {
+              ESP_LOGE(TAG, "[%s] Standby recovery transaction was not verified",
+                       this->get_name().c_str());
+            }
+            read_periodic_diagnostics();
+          });
+        },
+        false);
+    return;
+  }
+
   // Periodically re-write the control registers to act as a keep-alive
-  // and ensure the HA state is enforced on the device.
-  this->write_control_registers_cycle([this](bool verified) {
+  // while ON and ensure the HA state is enforced on the device.
+  this->write_control_registers_cycle([this, read_periodic_diagnostics](bool verified) {
     if (!verified) {
       ESP_LOGE(TAG, "[%s] Periodic control transaction was not verified", this->get_name().c_str());
     }
-    // After re-asserting the state, check the valve status to update the action.
-    this->update_climate_action_from_valve_status();
-    // Queue diagnostics only after the mandatory 101 -> 102 -> 103 sequence
-    // and its readback have completed, so they cannot split the transaction.
-    this->read_water_temperature();
-    this->read_diagnostic_registers();
+    read_periodic_diagnostics();
   });
 }
 

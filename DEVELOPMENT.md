@@ -62,7 +62,9 @@ This document provides detailed technical information about the Olimpia Bridge E
    - Ignore only register 101 PRG fan bits while STBY is active because the
      controller retains the previous fan program while OFF
    - Preserve the controller's valid PRG bits in subsequent STBY writes so the
-     periodic transaction does not alternate the fan program while OFF
+     recovery transaction does not alternate the fan program while OFF
+   - Make normal periodic cycles read-only while OFF; write 101 -> 102 -> 103
+     only when the readback detects drift or a communication failure
    - Verify PRG fan bits again whenever the unit is ON
    - Retry the complete 101 → 102 → 103 sequence twice on mismatch
    - Update HA interface accordingly
