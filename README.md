@@ -58,7 +58,7 @@ Add to your ESPHome YAML:
 external_components:
   - source:
       type: git
-      url: https://github.com/r0bb10/esphome-olimpia-bridge.git
+      url: https://github.com/stilli00/ESPHome-Olimpia-Bridge.git
       ref: main
     components: [olimpia_bridge]
 ```
@@ -117,11 +117,25 @@ esphome:
 
 esp8266:
   board: d1_mini
+  # Required: without this, preferences use RTC memory and are lost after a
+  # real power failure even though they may survive a software restart.
+  restore_from_flash: true
   framework:
     version: recommended
 
+preferences:
+  # State changes are buffered to reduce flash wear. Wait at least this long
+  # before testing a power cycle after changing a setpoint or mode.
+  flash_write_interval: 30s
+
 # ... rest same as ESP32 config
 ```
+
+> **ESP8266 persistence requirement:** `restore_from_flash: true` is mandatory
+> for blackout recovery. The component logs an error at boot when an ESP8266
+> firmware is built without flash-backed preferences. `flash_write_interval`
+> controls when buffered preferences are committed; `30s` is a practical
+> compromise between recovery latency and flash wear.
 
 ## Advanced Configuration
 
@@ -250,10 +264,27 @@ data:
 | `device_error_ratio_sensor` | Sensor | No | - | Per-device error ratio |
 | `enable_virtual_presets` | bool | No | `false` | Enable virtual Auto/Manual presets |
 | `disable_mode_auto` | bool | No | `false` | Hide AUTO mode in Home Assistant |
+| `disable_mode_heating` | bool | No | `false` | Hide HEAT mode in Home Assistant |
 | `disable_fan_quiet` | bool | No | `false` | Hide QUIET fan mode |
 | `min_temperature` | float | No | `15.0` | Minimum target temperature |
 | `max_temperature` | float | No | `30.0` | Maximum target temperature |
 | `target_temperature_step` | float | No | `0.5` | Temperature adjustment step |
+| `applied_control_register_sensor` | Sensor | No | - | Register 101 read back after each control transaction |
+| `applied_target_temperature_sensor` | Sensor | No | - | Register 102 target read back from the device |
+| `control_mismatch_sensor` | Sensor | No | - | `1` when registers 101/102 do not match the command, otherwise `0` |
+| `unexpected_valve_activity_sensor` | Sensor | No | - | `1` when EV1 is active while the climate is commanded OFF |
+
+### Safe blackout recovery
+
+The component persists the requested power state, mode, fan speed, target,
+preset, ambient fallback and swing setting. At boot it applies only a state
+that passes checksum, configured-mode and configured-temperature validation.
+If no valid state is available, it fails safe to **OFF** with the configured
+maximum target temperature; it never adopts an unknown controller default.
+
+Every control cycle keeps the vendor-required `101 -> 102 -> 103` write order,
+then reads registers 101 and 102 back. A mismatch retries the complete sequence
+twice and is exposed through `control_mismatch_sensor` when configured.
 
 ## EMA Filtering
 

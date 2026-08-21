@@ -41,19 +41,25 @@ This document provides detailed technical information about the Olimpia Bridge E
    - Custom presets
    - Last valid ambient temperature
 
+   On ESP8266, flash-backed preferences require `restore_from_flash: true`
+   under the top-level `esp8266:` configuration. Without it the same API uses
+   RTC memory, which may survive a software reboot but not a power failure.
+
 ### Boot Recovery Process
 1. Initial boot:
    - Load saved state from flash
    - Read device registers 101 (state) and 102 (temp)
 2. State validation:
-   - Check for fallback condition (AUTO + 22°C)
-   - If detected, restore saved state
+   - Validate magic, schema version, checksum, configured modes/fan modes and
+     configured target-temperature limits
+   - Reject invalid or unsupported states
 3. Recovery actions:
-   - Write saved configuration
-   - Restore temperature settings
-   - Re-enable previous mode/fan settings
+   - Write the saved configuration when valid
+   - Otherwise enforce fail-safe OFF/cooling/maximum target instead of
+     adopting unknown controller defaults
 4. Verification:
-   - Read back registers to confirm
+   - Read registers 101 and 102 back after every control transaction
+   - Retry the complete 101 → 102 → 103 sequence twice on mismatch
    - Update HA interface accordingly
 
 ## 📊 Register Map Details
@@ -65,7 +71,7 @@ These registers are used frequently during normal operation and are safe for reg
 | Register | Description | Access | Format | Notes |
 |----------|-------------|---------|---------|-------|
 | 1 | Water Temperature | R | °C × 10 | Reported by each slave, optional sensor |
-| 9 | Valve Status | R | Bitmap | Bit 13 = ev1, 14 = boiler, 15 = chiller |
+| 9 | Valve Status | R | Bitmap | Bit 14 = EV1, 13 = boiler, 12 = chiller |
 | 101 | HVAC Control State | R/W | Bitmap | Controls power, mode, and fan - see below |
 | 102 | Target Temperature | R/W | °C × 10 | Desired setpoint temperature |
 | 103 | Room Temperature | R/W | °C × 10 | Written from External Home Assistant sensor |
