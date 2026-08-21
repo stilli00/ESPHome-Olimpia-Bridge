@@ -98,6 +98,7 @@ kept separate from control-state evidence.
 
 | Register | Living Room 1 | Kitchen | Living Room 2 | Main Bedroom | Interpretation |
 | --- | ---: | ---: | ---: | ---: | --- |
+| 8 | 200 | not captured | 300 | not captured | volatile/active setpoint candidate; agrees with local 231 in both captures |
 | 201 | `0x0003` | `0x0003` | `0x0080` | `0x0083` | local persistent command word: affected pair active+MAX; controls STBY |
 | 205 | 10 | 10 | 4 | 4 | configured band/hysteresis difference |
 | 210 | 680 | 680 | 450 | 430 | intentional cooling minimum-speed tuning |
@@ -124,6 +125,14 @@ their local R231 remains 20 C, and their remote STBY conflicts with local
 R201=active. The controls' local targets are 30/28 C, matching their HA targets,
 and both local R201 values contain STBY. The only physical units whose local and
 remote banks disagree are the two units that keep running.
+
+Register 8 is not named in the available official map, so its semantics must
+not be treated as proven. Nevertheless, its live value is an additional strong
+discriminator: Living Room 1 reports R8=200, equal to local R231=200 and not to
+the successfully read-back remote R102=240; healthy Living Room 2 reports
+R8=300, equal to both local R231=300 and remote R102=300. This is consistent
+with R8 exposing the setpoint currently selected by the regulation loop. It
+independently supports, but is not needed to assume, the local-bank diagnosis.
 
 The earlier Living Room 1 test is especially discriminating: with a remote
 target of 30 C and room temperature about 28.6 C, cooling should not be
@@ -221,7 +230,7 @@ The following caveats remain:
    control is `CF=rE`. `bU` must be `AS`; the address must match the ESP YAML.
 4. If and only if `CF=AU` is confirmed, change it through the official panel to
    `rE`, power-cycle as the manual requires, and repeat read-only captures of
-   9, 15, 16, 101, 201, 223, 231 and 233. Do not normalize the local bank.
+   8, 9, 15, 16, 101, 201, 223, 231 and 233. Do not normalize the local bank.
 5. Repeat on Kitchen only after Living Room 1 passes the test.
 6. If both units already report `CF=rE`, stop: capture the configuration screen
    and escalate the R201/R223 split to Olimpia support before any persistent
