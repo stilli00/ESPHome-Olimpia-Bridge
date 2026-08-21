@@ -65,6 +65,8 @@ This document provides detailed technical information about the Olimpia Bridge E
      recovery transaction does not alternate the fan program while OFF
    - Make normal periodic cycles read-only while OFF; write 101 -> 102 -> 103
      only when the readback detects drift or a communication failure
+   - Treat duplicate Home Assistant control calls as no-ops, without flash or
+     Modbus writes, including calls propagated through climate groups
    - Verify PRG fan bits again whenever the unit is ON
    - Retry the complete 101 → 102 → 103 sequence twice on mismatch
    - Update HA interface accordingly

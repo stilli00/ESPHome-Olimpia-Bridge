@@ -337,9 +337,12 @@ void OlimpiaBridgeClimate::control(const climate::ClimateCall &call) {
   if (call.get_target_temperature().has_value()) {
     const float requested_target = *call.get_target_temperature();
     if (this->is_target_temperature_valid_(requested_target)) {
-      this->target_temperature = requested_target;
-      ESP_LOGI(TAG, "[%s] Target temperature set to %.1f°C", this->get_name().c_str(), this->target_temperature);
-      state_changed = true;
+      if (std::abs(this->target_temperature - requested_target) > 0.01f) {
+        this->target_temperature = requested_target;
+        ESP_LOGI(TAG, "[%s] Target temperature set to %.1f°C", this->get_name().c_str(),
+                 this->target_temperature);
+        state_changed = true;
+      }
     } else {
       ESP_LOGE(TAG, "[%s] Refusing invalid target temperature %.1f°C (allowed %.1f..%.1f°C)",
                this->get_name().c_str(), requested_target, this->min_temperature_, this->max_temperature_);
@@ -348,6 +351,8 @@ void OlimpiaBridgeClimate::control(const climate::ClimateCall &call) {
 
   // Handle mode change
   if (call.get_mode().has_value()) {
+    const bool previous_on = this->on_;
+    const Mode previous_mode = this->mode_;
     bool mode_accepted = true;
     switch (*call.get_mode()) {
       case climate::CLIMATE_MODE_OFF:
@@ -384,12 +389,15 @@ void OlimpiaBridgeClimate::control(const climate::ClimateCall &call) {
         mode_accepted = false;
         break;
     }
-    state_changed |= mode_accepted;
+    if (mode_accepted) {
+      state_changed |= this->on_ != previous_on || this->mode_ != previous_mode;
+    }
   }
 
   // Handle fan mode change
   if (call.get_fan_mode().has_value()) {
     const auto fan = *call.get_fan_mode();
+    const FanSpeed previous_fan_speed = this->fan_speed_;
     bool fan_accepted = true;
     if (fan == climate::CLIMATE_FAN_AUTO) this->fan_speed_ = FanSpeed::AUTO;
     else if (fan == climate::CLIMATE_FAN_LOW) this->fan_speed_ = FanSpeed::MIN;
@@ -399,21 +407,29 @@ void OlimpiaBridgeClimate::control(const climate::ClimateCall &call) {
       fan_accepted = false;
       ESP_LOGW(TAG, "[%s] Refusing unsupported or disabled fan mode", this->get_name().c_str());
     }
-    state_changed |= fan_accepted;
+    if (fan_accepted) {
+      state_changed |= this->fan_speed_ != previous_fan_speed;
+    }
   }
 
   // Handle swing mode change
   if (this->supports_swing_ && call.get_swing_mode().has_value()) {
-    this->swing_on_ = (*call.get_swing_mode() == climate::CLIMATE_SWING_VERTICAL);
-    ESP_LOGI(TAG, "[%s] Swing set to %s", this->get_name().c_str(), this->swing_on_ ? "ON" : "OFF");
-    state_changed = true;
+    const bool requested_swing = (*call.get_swing_mode() == climate::CLIMATE_SWING_VERTICAL);
+    if (this->swing_on_ != requested_swing) {
+      this->swing_on_ = requested_swing;
+      ESP_LOGI(TAG, "[%s] Swing set to %s", this->get_name().c_str(), this->swing_on_ ? "ON" : "OFF");
+      state_changed = true;
+    }
   }
 
   // Handle custom preset change
   // Note: get_custom_preset() returns StringRef in ESPHome 2026.1.0+ (empty if not set)
   if (this->presets_enabled_ && !call.get_custom_preset().empty()) {
-    this->custom_preset_ = std::string(call.get_custom_preset());
-    state_changed = true;
+    const std::string requested_preset(call.get_custom_preset());
+    if (this->custom_preset_ != requested_preset) {
+      this->custom_preset_ = requested_preset;
+      state_changed = true;
+    }
   }
 
   if (state_changed) {
@@ -424,6 +440,9 @@ void OlimpiaBridgeClimate::control(const climate::ClimateCall &call) {
       }
       this->update_climate_action_from_valve_status();
     });
+  } else {
+    ESP_LOGD(TAG, "[%s] Ignoring redundant control request; no flash or Modbus write needed",
+             this->get_name().c_str());
   }
 }
 

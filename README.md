@@ -295,6 +295,9 @@ In addition, periodic cycles are read-only while the climate is OFF: registers
 is written only when a drift or read failure is detected. This prevents some
 controllers from repeatedly starting their fan and EV1 valve on unchanged
 standby writes, while still recovering automatically from a controller reset.
+Home Assistant control calls are idempotent: requests that already match the
+desired mode, setpoint, fan, swing and preset do not write flash or Modbus.
+This also makes grouped climate entities safe from redundant repeated calls.
 
 ## EMA Filtering
 
