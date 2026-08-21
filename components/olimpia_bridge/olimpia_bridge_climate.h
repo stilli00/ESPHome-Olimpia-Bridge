@@ -26,19 +26,6 @@ static constexpr uint8_t CONTROL_WRITE_VERIFY_RETRIES = 2;
 static constexpr uint16_t CONTROL_STATE_MASK = 0x7080u;
 static constexpr uint16_t FAN_PROGRAM_MASK = 0x0007u;
 
-constexpr uint16_t merge_fan_program_bits(uint16_t reg101, uint8_t fan_program) {
-  return (reg101 & ~FAN_PROGRAM_MASK) | (fan_program & FAN_PROGRAM_MASK);
-}
-
-constexpr bool is_valid_fan_program_bits(uint8_t fan_program) {
-  return fan_program <= 0x03u;
-}
-
-static_assert(merge_fan_program_bits(0x4080u, 0x03u) == 0x4083u,
-              "Standby PRG merge must preserve the controller fan program");
-static_assert(merge_fan_program_bits(0x6083u, 0x00u) == 0x6080u,
-              "PRG merge must not alter mode, CP or standby bits");
-
 // --- Operating modes (EI field in register 101) ---
 enum class Mode : uint8_t {
   AUTO     = 0b00,
@@ -168,7 +155,7 @@ class OlimpiaBridgeClimate : public climate::Climate, public Component {
   void write_control_registers_cycle(std::function<void(bool)> callback = nullptr);
   void perform_control_registers_cycle_(uint8_t retries_left);
   void verify_control_registers_(uint16_t expected_reg101, uint16_t expected_reg102,
-                                 std::function<void(bool)> callback, bool report_mismatch = true);
+                                 std::function<void(bool)> callback);
   void retry_or_finish_control_cycle_(uint8_t retries_left);
   void complete_control_cycle_(bool success);
   void write_swing_register(std::function<void()> callback = nullptr);
@@ -176,7 +163,6 @@ class OlimpiaBridgeClimate : public climate::Climate, public Component {
   // Internal state updates
   void update_state_from_parsed(const ParsedState &parsed);
   uint16_t get_status_register();
-  void remember_device_fan_program_(uint16_t reg101);
   void save_state_to_flash();
   bool is_target_temperature_valid_(float target) const;
   void apply_safe_boot_state_();
@@ -217,8 +203,6 @@ class OlimpiaBridgeClimate : public climate::Climate, public Component {
   ComponentState component_state_{ComponentState::BOOTING};
   Mode mode_{Mode::AUTO};
   FanSpeed fan_speed_{FanSpeed::AUTO};
-  uint8_t device_fan_program_bits_{0};
-  bool has_device_fan_program_bits_{false};
   bool swing_on_{false};
   bool supports_swing_{false};
   bool unexpected_valve_activity_{false};

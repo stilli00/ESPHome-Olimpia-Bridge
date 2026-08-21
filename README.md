@@ -272,7 +272,7 @@ data:
 | `applied_control_register_sensor` | Sensor | No | - | Register 101 read back after each control transaction |
 | `applied_target_temperature_sensor` | Sensor | No | - | Register 102 target read back from the device |
 | `control_mismatch_sensor` | Sensor | No | - | `1` when registers 101/102 do not match the command, otherwise `0` |
-| `unexpected_valve_activity_sensor` | Sensor | No | - | `1` when EV1 is active while the climate is commanded OFF |
+| `unexpected_valve_activity_sensor` | Sensor | No | - | Legacy diagnostic: `1` when EV1 is active in STBY; Olimpia documents this as normal on supported controllers |
 
 ### Safe blackout recovery
 
@@ -281,6 +281,8 @@ preset, ambient fallback and swing setting. At boot it applies only a state
 that passes checksum, configured-mode and configured-temperature validation.
 If no valid state is available, it fails safe to **OFF** with the configured
 maximum target temperature; it never adopts an unknown controller default.
+OFF is always encoded as STBY with the neutral AUTO EI field. AUTO can remain
+hidden as an active Home Assistant mode without changing this wire-level rule.
 
 Every control cycle keeps the vendor-required `101 -> 102 -> 103` write order,
 then reads registers 101 and 102 back. A mismatch retries the complete sequence
@@ -289,12 +291,9 @@ While the controller is in standby, the readback deliberately ignores only the
 three PRG fan bits: Olimpia firmware retains the previous fan program while
 OFF. Power/standby, operating mode, CP and target temperature are still
 verified; fan-program readback becomes mandatory again as soon as the unit is
-ON. Standby writes also preserve the valid PRG bits read from the controller.
-In addition, periodic cycles are read-only while the climate is OFF: registers
-101 and 102 are compared with the saved state and the complete control sequence
-is written only when a drift or read failure is detected. This prevents some
-controllers from repeatedly starting their fan and EV1 valve on unchanged
-standby writes, while still recovering automatically from a controller reset.
+ON. The complete `101 -> 102 -> 103` transaction is also sent periodically in
+STBY, as required by the Olimpia protocol; only EEPROM registers at address 200
+and above are excluded from periodic writes.
 Home Assistant control calls are idempotent: requests that already match the
 desired mode, setpoint, fan, swing and preset do not write flash or Modbus.
 This also makes grouped climate entities safe from redundant repeated calls.

@@ -55,16 +55,16 @@ This document provides detailed technical information about the Olimpia Bridge E
    - Reject invalid or unsupported states
 3. Recovery actions:
    - Write the saved configuration when valid
-   - Otherwise enforce fail-safe OFF/cooling/maximum target instead of
+   - Otherwise enforce fail-safe OFF/standby-AUTO/maximum target instead of
      adopting unknown controller defaults
 4. Verification:
    - Read registers 101 and 102 back after every control transaction
    - Ignore only register 101 PRG fan bits while STBY is active because the
      controller retains the previous fan program while OFF
-   - Preserve the controller's valid PRG bits in subsequent STBY writes so the
-     recovery transaction does not alternate the fan program while OFF
-   - Make normal periodic cycles read-only while OFF; write 101 -> 102 -> 103
-     only when the readback detects drift or a communication failure
+   - Normalize OFF states to STBY with the neutral AUTO EI field, even when the
+     active AUTO mode is hidden from Home Assistant
+   - Keep the vendor-required periodic 101 -> 102 -> 103 transaction active in
+     both ON and STBY states
    - Treat duplicate Home Assistant control calls as no-ops, without flash or
      Modbus writes, including calls propagated through climate groups
    - Verify PRG fan bits again whenever the unit is ON

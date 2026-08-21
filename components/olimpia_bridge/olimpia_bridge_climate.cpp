@@ -191,10 +191,13 @@ bool OlimpiaBridgeClimate::is_saved_state_valid_(const SavedState &state) const 
       state.fan_speed != FanSpeed::NIGHT && state.fan_speed != FanSpeed::MAX) {
     return false;
   }
-  if (this->disable_mode_auto_ && state.mode == Mode::AUTO) {
+  // AUTO remains the canonical wire mode for STBY/OFF even when AUTO is not
+  // exposed as an active Home Assistant mode. Only reject hidden modes for an
+  // actually powered-on state.
+  if (state.on && this->disable_mode_auto_ && state.mode == Mode::AUTO) {
     return false;
   }
-  if (this->disable_mode_heating_ && state.mode == Mode::HEATING) {
+  if (state.on && this->disable_mode_heating_ && state.mode == Mode::HEATING) {
     return false;
   }
   if (this->disable_fan_quiet_ && state.fan_speed == FanSpeed::NIGHT) {
@@ -220,7 +223,7 @@ bool OlimpiaBridgeClimate::is_target_temperature_valid_(float target) const {
 
 void OlimpiaBridgeClimate::apply_safe_boot_state_() {
   this->on_ = false;
-  this->mode_ = Mode::COOLING;
+  this->mode_ = Mode::AUTO;
   this->fan_speed_ = FanSpeed::AUTO;
   this->swing_on_ = false;
   this->target_temperature = std::isfinite(this->max_temperature_) ? this->max_temperature_ : 30.0f;
@@ -229,11 +232,14 @@ void OlimpiaBridgeClimate::apply_safe_boot_state_() {
 
 void OlimpiaBridgeClimate::apply_saved_state_(const SavedState &state) {
   this->on_ = state.on;
-  this->mode_ = state.mode;
+  // Older saved states, including the first blackout-recovery builds, may
+  // contain COOL/HEAT while power is OFF. Normalize them before the first
+  // Modbus transaction so STBY is never coupled to an active operating mode.
+  this->mode_ = state.on ? state.mode : Mode::AUTO;
   this->fan_speed_ = state.fan_speed;
   this->swing_on_ = state.swing_on;
   this->target_temperature = state.target_temperature;
-  this->action = state.last_action;
+  this->action = state.on ? state.last_action : climate::CLIMATE_ACTION_OFF;
   this->custom_preset_ = state.custom_preset;
   this->external_ambient_temperature_ = state.last_ambient_temperature;
   this->current_temperature = state.last_ambient_temperature;
@@ -357,11 +363,9 @@ void OlimpiaBridgeClimate::control(const climate::ClimateCall &call) {
     switch (*call.get_mode()) {
       case climate::CLIMATE_MODE_OFF:
         this->on_ = false;
-        // Keep the last explicit operating mode while entering standby. In
-        // particular, never switch to AUTO when AUTO is hidden/disabled.
-        if (this->disable_mode_auto_ && this->mode_ == Mode::AUTO) {
-          this->mode_ = Mode::COOLING;
-        }
+        // AUTO is the controller's neutral EI value while STBY is active. It
+        // is intentionally used on the wire even when AUTO is hidden in HA.
+        this->mode_ = Mode::AUTO;
         break;
       case climate::CLIMATE_MODE_COOL:
         this->on_ = true;
@@ -592,39 +596,35 @@ void OlimpiaBridgeClimate::perform_control_registers_cycle_(uint8_t retries_left
 }
 
 void OlimpiaBridgeClimate::verify_control_registers_(uint16_t expected_reg101, uint16_t expected_reg102,
-                                                      std::function<void(bool)> callback,
-                                                      bool report_mismatch) {
+                                                      std::function<void(bool)> callback) {
   this->handler_->read_register(
       this->address_, 101, 1,
-      [this, expected_reg101, expected_reg102, callback, report_mismatch](
+      [this, expected_reg101, expected_reg102, callback](
           bool ok101, const std::vector<uint16_t> &data101) {
         this->device_total_requests_++;
         if (!ok101 || data101.empty()) {
           this->device_failed_requests_++;
           this->publish_device_error_ratio_if_enabled();
-          if (report_mismatch && this->control_mismatch_sensor_)
-            this->control_mismatch_sensor_->publish_state(1.0f);
+          if (this->control_mismatch_sensor_) this->control_mismatch_sensor_->publish_state(1.0f);
           ESP_LOGW(TAG, "[%s] Failed to read back register 101", this->get_name().c_str());
           if (callback) callback(false);
           return;
         }
 
         const uint16_t actual_reg101 = data101[0];
-        this->remember_device_fan_program_(actual_reg101);
         if (this->applied_control_register_sensor_) {
           this->applied_control_register_sensor_->publish_state(actual_reg101);
         }
 
         this->handler_->read_register(
             this->address_, 102, 1,
-            [this, expected_reg101, expected_reg102, actual_reg101, callback, report_mismatch](
+            [this, expected_reg101, expected_reg102, actual_reg101, callback](
                 bool ok102, const std::vector<uint16_t> &data102) {
               this->device_total_requests_++;
               if (!ok102 || data102.empty()) {
                 this->device_failed_requests_++;
                 this->publish_device_error_ratio_if_enabled();
-                if (report_mismatch && this->control_mismatch_sensor_)
-                  this->control_mismatch_sensor_->publish_state(1.0f);
+                if (this->control_mismatch_sensor_) this->control_mismatch_sensor_->publish_state(1.0f);
                 ESP_LOGW(TAG, "[%s] Failed to read back register 102", this->get_name().c_str());
                 if (callback) callback(false);
                 return;
@@ -648,25 +648,19 @@ void OlimpiaBridgeClimate::verify_control_registers_(uint16_t expected_reg101, u
               const bool reg102_matches = actual_reg102 == expected_reg102;
               const bool verified = reg101_matches && reg102_matches;
 
-              if (this->control_mismatch_sensor_ && (verified || report_mismatch)) {
+              if (this->control_mismatch_sensor_) {
                 this->control_mismatch_sensor_->publish_state(verified ? 0.0f : 1.0f);
               }
 
-              if (!verified && report_mismatch) {
+              if (!verified) {
                 ESP_LOGE(TAG,
                          "[%s] Control readback mismatch: reg101 expected=0x%04X actual=0x%04X mask=0x%04X; "
                          "reg102 expected=%u actual=%u",
                          this->get_name().c_str(), expected_reg101, actual_reg101, reg101_mask,
                          expected_reg102, actual_reg102);
-              } else if (verified) {
+              } else {
                 ESP_LOGD(TAG, "[%s] Control readback verified: reg101=0x%04X mask=0x%04X reg102=%u",
                          this->get_name().c_str(), actual_reg101, reg101_mask, actual_reg102);
-              } else {
-                ESP_LOGD(TAG,
-                         "[%s] Read-only standby check found drift: reg101 expected=0x%04X actual=0x%04X "
-                         "mask=0x%04X; reg102 expected=%u actual=%u",
-                         this->get_name().c_str(), expected_reg101, actual_reg101, reg101_mask,
-                         expected_reg102, actual_reg102);
               }
 
               if (callback) callback(verified);
@@ -733,37 +727,7 @@ void OlimpiaBridgeClimate::update_state_from_parsed(const ParsedState &parsed) {
 
 // --- Compose Register 101 from State ---
 uint16_t OlimpiaBridgeClimate::get_status_register() {
-  uint16_t reg101 = this->build_command_register(this->on_, this->mode_, this->fan_speed_);
-
-  // Olimpia controllers can retain their previous PRG bits while STBY is
-  // active. Rewriting a different PRG value every minute was observed to keep
-  // some units physically cycling their fan and EV1 valve even though the
-  // standby bit was accepted. Preserve the controller's valid PRG value while
-  // OFF; the configured fan program is applied normally on the next ON
-  // command.
-  if (!this->on_ && this->has_device_fan_program_bits_) {
-    reg101 = merge_fan_program_bits(reg101, this->device_fan_program_bits_);
-  }
-
-  return reg101;
-}
-
-void OlimpiaBridgeClimate::remember_device_fan_program_(uint16_t reg101) {
-  const uint8_t fan_program = static_cast<uint8_t>(reg101 & FAN_PROGRAM_MASK);
-
-  // Values 4..7 are reserved/unknown. Never mirror an unsupported program
-  // back to the controller.
-  if (!is_valid_fan_program_bits(fan_program)) {
-    ESP_LOGW(TAG, "[%s] Ignoring unsupported device PRG bits 0x%X from reg101=0x%04X",
-             this->get_name().c_str(), fan_program, reg101);
-    return;
-  }
-
-  if (!this->has_device_fan_program_bits_ || this->device_fan_program_bits_ != fan_program) {
-    ESP_LOGD(TAG, "[%s] Remembered device PRG bits: %u", this->get_name().c_str(), fan_program);
-  }
-  this->device_fan_program_bits_ = fan_program;
-  this->has_device_fan_program_bits_ = true;
+  return this->build_command_register(this->on_, this->mode_, this->fan_speed_);
 }
 
 // --- External Ambient Temperature from HA ---
@@ -928,7 +892,6 @@ void OlimpiaBridgeClimate::restore_or_refresh_state() {
       }
 
       uint16_t reg101 = data101[0];
-      this->remember_device_fan_program_(reg101);
       ParsedState parsed = parse_command_register(reg101);
 
       ESP_LOGD(TAG, "[%s] Read 101: 0x%04X → ON=%d MODE=%d FAN=%d", this->get_name().c_str(),
@@ -975,7 +938,7 @@ void OlimpiaBridgeClimate::restore_or_refresh_state() {
             } else {
               ESP_LOGE(TAG,
                        "[%s] Boot: no valid saved state. Ignoring device state ON=%d mode=%s fan=%s target=%.1f°C "
-                       "and enforcing fail-safe OFF/cool/%.1f°C.",
+                       "and enforcing fail-safe OFF/standby-AUTO/%.1f°C.",
                        this->get_name().c_str(), parsed.on, mode_to_string(parsed.mode),
                        fan_speed_to_string(parsed.fan_speed), target, this->target_temperature);
               this->save_state_to_flash();
@@ -1038,21 +1001,24 @@ void OlimpiaBridgeClimate::update_climate_action_from_valve_status() {
       bool boiler  = (high_byte & 0b00100000) != 0;  // Bit 5
       bool chiller = (high_byte & 0b00010000) != 0;  // Bit 4
       auto new_action = this->action;  // Start with current action as default
+      // Olimpia documents EV1 as active during STBY on these controllers. Keep
+      // exposing the legacy diagnostic for compatibility, but do not infer an
+      // active HVAC action from EV1 while the commanded power state is OFF.
       const bool unexpected_valve = !this->on_ && ev1;
       if (unexpected_valve != this->unexpected_valve_activity_) {
         this->unexpected_valve_activity_ = unexpected_valve;
         if (unexpected_valve) {
-          ESP_LOGE(TAG, "[%s] Device reports EV1 valve active while commanded OFF (reg9=0x%04X)",
+          ESP_LOGD(TAG, "[%s] Device reports documented EV1 activity during STBY (reg9=0x%04X)",
                    this->get_name().c_str(), reg9);
         } else {
-          ESP_LOGI(TAG, "[%s] Unexpected EV1 valve activity cleared", this->get_name().c_str());
+          ESP_LOGD(TAG, "[%s] EV1 is inactive during STBY", this->get_name().c_str());
         }
       }
       if (this->unexpected_valve_activity_sensor_) {
         this->unexpected_valve_activity_sensor_->publish_state(unexpected_valve ? 1.0f : 0.0f);
       }
 
-      if (!this->on_ && !ev1) {
+      if (!this->on_) {
         new_action = climate::CLIMATE_ACTION_OFF;
       } else if (ev1) {
         // Determine based on current mode
@@ -1289,55 +1255,9 @@ void OlimpiaBridgeClimate::periodic_sync() {
     this->read_diagnostic_registers();
   };
 
-  // A repeated 101 -> 102 -> 103 write while STBY can wake the physical fan
-  // and EV1 valve on some Olimpia controllers, even when all values are
-  // unchanged. While commanded OFF, first compare 101/102 in read-only mode.
-  // Re-assert the complete transaction only if the controller drifted or a
-  // read failed; this still recovers a controller-only reset safely.
-  if (!this->on_) {
-    if (this->control_cycle_in_progress_) {
-      ESP_LOGD(TAG, "[%s] Standby check skipped: a control transaction is already running",
-               this->get_name().c_str());
-      return;
-    }
-
-    const uint16_t expected_reg101 = this->get_status_register();
-    const uint16_t expected_reg102 = static_cast<uint16_t>(std::lround(this->target_temperature * 10.0f));
-    this->verify_control_registers_(
-        expected_reg101, expected_reg102,
-        [this, read_periodic_diagnostics](bool matches) {
-          // A Home Assistant command may have started while the asynchronous
-          // read-only check was in flight. Its serialized transaction owns the
-          // bus and will publish the resulting state.
-          if (this->on_ || this->control_cycle_in_progress_) {
-            ESP_LOGD(TAG, "[%s] Standby check superseded by a new control command",
-                     this->get_name().c_str());
-            return;
-          }
-
-          if (matches) {
-            ESP_LOGD(TAG, "[%s] Standby state already matches; periodic write skipped",
-                     this->get_name().c_str());
-            read_periodic_diagnostics();
-            return;
-          }
-
-          ESP_LOGW(TAG, "[%s] Standby state drifted; re-asserting the saved control state",
-                   this->get_name().c_str());
-          this->write_control_registers_cycle([this, read_periodic_diagnostics](bool verified) {
-            if (!verified) {
-              ESP_LOGE(TAG, "[%s] Standby recovery transaction was not verified",
-                       this->get_name().c_str());
-            }
-            read_periodic_diagnostics();
-          });
-        },
-        false);
-    return;
-  }
-
-  // Periodically re-write the control registers to act as a keep-alive
-  // while ON and ensure the HA state is enforced on the device.
+  // Olimpia explicitly requires 101 -> 102 -> 103 to be cyclically rewritten
+  // in every operating state, including STBY. This is the communication
+  // keep-alive and also reasserts the persisted state after a controller reset.
   this->write_control_registers_cycle([this, read_periodic_diagnostics](bool verified) {
     if (!verified) {
       ESP_LOGE(TAG, "[%s] Periodic control transaction was not verified", this->get_name().c_str());
