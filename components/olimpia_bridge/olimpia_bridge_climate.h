@@ -27,6 +27,9 @@ static constexpr uint16_t CONTROL_STATE_MASK = 0x7080u;
 static constexpr uint16_t FAN_PROGRAM_MASK = 0x0007u;
 
 // --- Operating modes (EI field in register 101) ---
+// Olimpia documents only HEATING (01) and COOLING (10). AUTO (00) is kept
+// for backwards compatibility when users explicitly expose it, but must not
+// be used as the fail-safe/standby wire mode.
 enum class Mode : uint8_t {
   AUTO     = 0b00,
   HEATING  = 0b01,
@@ -201,7 +204,7 @@ class OlimpiaBridgeClimate : public climate::Climate, public Component {
   // Device power and control state
   bool on_{false};
   ComponentState component_state_{ComponentState::BOOTING};
-  Mode mode_{Mode::AUTO};
+  Mode mode_{Mode::COOLING};
   FanSpeed fan_speed_{FanSpeed::AUTO};
   bool swing_on_{false};
   bool supports_swing_{false};

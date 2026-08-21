@@ -55,14 +55,14 @@ This document provides detailed technical information about the Olimpia Bridge E
    - Reject invalid or unsupported states
 3. Recovery actions:
    - Write the saved configuration when valid
-   - Otherwise enforce fail-safe OFF/standby-AUTO/maximum target instead of
+   - Otherwise enforce fail-safe OFF/standby-COOL/maximum target instead of
      adopting unknown controller defaults
 4. Verification:
    - Read registers 101 and 102 back after every control transaction
    - Ignore only register 101 PRG fan bits while STBY is active because the
      controller retains the previous fan program while OFF
-   - Normalize OFF states to STBY with the neutral AUTO EI field, even when the
-     active AUTO mode is hidden from Home Assistant
+   - Keep a documented EI value (COOL or HEAT) while STBY is set. The vendor
+     map does not define EI=00 as AUTO; migrate legacy OFF/AUTO records to COOL
    - Keep the vendor-required periodic 101 -> 102 -> 103 transaction active in
      both ON and STBY states
    - Treat duplicate Home Assistant control calls as no-ops, without flash or
@@ -117,7 +117,7 @@ Bits:  15 14 13 12 11 10  9  8  7  6  5  4  3  2  1  0
       +--+--+--+--+--+--+--+--+--+--+--+--+--+--+--+--+
       
 MM (13-14): Mode
-  00 = Auto
+  00 = legacy/undocumented AUTO compatibility; never use as STBY fallback
   01 = Heat
   10 = Cool
   

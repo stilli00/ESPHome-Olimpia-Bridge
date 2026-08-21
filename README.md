@@ -281,8 +281,10 @@ preset, ambient fallback and swing setting. At boot it applies only a state
 that passes checksum, configured-mode and configured-temperature validation.
 If no valid state is available, it fails safe to **OFF** with the configured
 maximum target temperature; it never adopts an unknown controller default.
-OFF is always encoded as STBY with the neutral AUTO EI field. AUTO can remain
-hidden as an active Home Assistant mode without changing this wire-level rule.
+OFF is encoded as STBY while retaining a documented EI field (COOL or HEAT).
+The Olimpia protocol defines only `10=COOL` and `01=HEAT` for EI; it does not
+define `00` as a neutral AUTO value. Legacy OFF/AUTO flash records are therefore
+migrated to STBY+COOL before the first Modbus write.
 
 Every control cycle keeps the vendor-required `101 -> 102 -> 103` write order,
 then reads registers 101 and 102 back. A mismatch retries the complete sequence

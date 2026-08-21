@@ -131,8 +131,10 @@ uint16_t OlimpiaBridgeClimate::build_command_register(bool on, Mode mode, FanSpe
   // Bit 12: CP presence contact
   reg &= ~(1 << 12);  // Ensure CP is always 0
 
-  // Bits 13–14: EI mode of functioning
-  // 10 = Cooling, 01 = Heating, 00 = Auto
+  // Bits 13–14: EI mode of functioning.
+  // The vendor protocol documents only 10 = Cooling and 01 = Heating.
+  // 00 is retained solely for backwards-compatible, explicitly requested
+  // AUTO operation; it is never selected as a standby fallback.
   switch (mode) {
     case Mode::AUTO:
       reg |= (0b00 << 13);
@@ -144,7 +146,7 @@ uint16_t OlimpiaBridgeClimate::build_command_register(bool on, Mode mode, FanSpe
       reg |= (0b10 << 13);
       break;
     default:
-      reg |= (0b00 << 13);  // Fallback to AUTO
+      reg |= (0b10 << 13);  // Fail safe to a documented EI value.
       break;
   }
   return reg;
@@ -191,9 +193,9 @@ bool OlimpiaBridgeClimate::is_saved_state_valid_(const SavedState &state) const 
       state.fan_speed != FanSpeed::NIGHT && state.fan_speed != FanSpeed::MAX) {
     return false;
   }
-  // AUTO remains the canonical wire mode for STBY/OFF even when AUTO is not
-  // exposed as an active Home Assistant mode. Only reject hidden modes for an
-  // actually powered-on state.
+  // Accept old OFF/AUTO flash records so they can be migrated in
+  // apply_saved_state_(). Hidden modes are rejected only for powered-on
+  // records; OFF records are normalized to a documented EI value.
   if (state.on && this->disable_mode_auto_ && state.mode == Mode::AUTO) {
     return false;
   }
@@ -223,7 +225,10 @@ bool OlimpiaBridgeClimate::is_target_temperature_valid_(float target) const {
 
 void OlimpiaBridgeClimate::apply_safe_boot_state_() {
   this->on_ = false;
-  this->mode_ = Mode::AUTO;
+  // EI=00 is not defined by the vendor protocol. Even in STBY, send one of
+  // the documented EI values; COOLING is the safe default because cooling is
+  // always exposed by this component.
+  this->mode_ = Mode::COOLING;
   this->fan_speed_ = FanSpeed::AUTO;
   this->swing_on_ = false;
   this->target_temperature = std::isfinite(this->max_temperature_) ? this->max_temperature_ : 30.0f;
@@ -232,10 +237,15 @@ void OlimpiaBridgeClimate::apply_safe_boot_state_() {
 
 void OlimpiaBridgeClimate::apply_saved_state_(const SavedState &state) {
   this->on_ = state.on;
-  // Older saved states, including the first blackout-recovery builds, may
-  // contain COOL/HEAT while power is OFF. Normalize them before the first
-  // Modbus transaction so STBY is never coupled to an active operating mode.
-  this->mode_ = state.on ? state.mode : Mode::AUTO;
+  this->mode_ = state.mode;
+  // Migrate OFF/AUTO records written by the previous recovery build and OFF
+  // states containing a mode disabled by the current YAML. STBY is a separate
+  // bit; EI must still contain a documented HEATING or COOLING value.
+  if (!state.on &&
+      (this->mode_ == Mode::AUTO ||
+       (this->mode_ == Mode::HEATING && this->disable_mode_heating_))) {
+    this->mode_ = Mode::COOLING;
+  }
   this->fan_speed_ = state.fan_speed;
   this->swing_on_ = state.swing_on;
   this->target_temperature = state.target_temperature;
@@ -363,9 +373,13 @@ void OlimpiaBridgeClimate::control(const climate::ClimateCall &call) {
     switch (*call.get_mode()) {
       case climate::CLIMATE_MODE_OFF:
         this->on_ = false;
-        // AUTO is the controller's neutral EI value while STBY is active. It
-        // is intentionally used on the wire even when AUTO is hidden in HA.
-        this->mode_ = Mode::AUTO;
+        // STBY does not make EI optional. Preserve the last documented mode;
+        // migrate legacy/hidden AUTO or HEAT values to COOLING so the wire
+        // command never contains the undocumented EI=00 fallback.
+        if (this->mode_ == Mode::AUTO ||
+            (this->mode_ == Mode::HEATING && this->disable_mode_heating_)) {
+          this->mode_ = Mode::COOLING;
+        }
         break;
       case climate::CLIMATE_MODE_COOL:
         this->on_ = true;
@@ -938,7 +952,7 @@ void OlimpiaBridgeClimate::restore_or_refresh_state() {
             } else {
               ESP_LOGE(TAG,
                        "[%s] Boot: no valid saved state. Ignoring device state ON=%d mode=%s fan=%s target=%.1f°C "
-                       "and enforcing fail-safe OFF/standby-AUTO/%.1f°C.",
+                       "and enforcing fail-safe OFF/standby-COOL/%.1f°C.",
                        this->get_name().c_str(), parsed.on, mode_to_string(parsed.mode),
                        fan_speed_to_string(parsed.fan_speed), target, this->target_temperature);
               this->save_state_to_flash();
