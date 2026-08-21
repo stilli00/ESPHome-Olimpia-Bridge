@@ -125,6 +125,13 @@ R201=active. The controls' local targets are 30/28 C, matching their HA targets,
 and both local R201 values contain STBY. The only physical units whose local and
 remote banks disagree are the two units that keep running.
 
+The earlier Living Room 1 test is especially discriminating: with a remote
+target of 30 C and room temperature about 28.6 C, cooling should not be
+requested even if STBY were accidentally ignored. The fan and EV1 nevertheless
+stayed active. The local bank instead says 20 C and COOL, which predicts that
+request exactly. This rules out a mere temperature-sign or hysteresis error in
+the remote command path.
+
 Together these values reproduce the physical symptom without inventing a bus
 fault: after a reboot, a controller using its autonomous/local bank would see
 ON, MAX, 20 C and cooling while the room is about 28 C and cold water is
