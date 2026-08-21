@@ -573,7 +573,8 @@ void OlimpiaBridgeClimate::perform_control_registers_cycle_(uint8_t retries_left
 
 void OlimpiaBridgeClimate::verify_control_registers_(uint16_t expected_reg101, uint16_t expected_reg102,
                                                       std::function<void(bool)> callback) {
-  static constexpr uint16_t CONTROL_REGISTER_MASK = 0x7087u;
+  static constexpr uint16_t CONTROL_STATE_MASK = 0x7080u;
+  static constexpr uint16_t FAN_PROGRAM_MASK = 0x0007u;
 
   this->handler_->read_register(
       this->address_, 101, 1,
@@ -613,8 +614,15 @@ void OlimpiaBridgeClimate::verify_control_registers_(uint16_t expected_reg101, u
                 this->applied_target_temperature_sensor_->publish_state(actual_reg102 * 0.1f);
               }
 
+              // The Olimpia controller retains its previous PRG fan bits while
+              // STBY is active, even after accepting a new register 101 value.
+              // Verify the fan program only while the unit is ON; power,
+              // operating mode and CP remain mandatory in both states.
+              const bool expected_standby = (expected_reg101 & 0x0080u) != 0;
+              const uint16_t reg101_mask =
+                  expected_standby ? CONTROL_STATE_MASK : (CONTROL_STATE_MASK | FAN_PROGRAM_MASK);
               const bool reg101_matches =
-                  (actual_reg101 & CONTROL_REGISTER_MASK) == (expected_reg101 & CONTROL_REGISTER_MASK);
+                  (actual_reg101 & reg101_mask) == (expected_reg101 & reg101_mask);
               const bool reg102_matches = actual_reg102 == expected_reg102;
               const bool verified = reg101_matches && reg102_matches;
 
@@ -624,13 +632,13 @@ void OlimpiaBridgeClimate::verify_control_registers_(uint16_t expected_reg101, u
 
               if (!verified) {
                 ESP_LOGE(TAG,
-                         "[%s] Control readback mismatch: reg101 expected=0x%04X actual=0x%04X; "
+                         "[%s] Control readback mismatch: reg101 expected=0x%04X actual=0x%04X mask=0x%04X; "
                          "reg102 expected=%u actual=%u",
-                         this->get_name().c_str(), expected_reg101, actual_reg101, expected_reg102,
-                         actual_reg102);
+                         this->get_name().c_str(), expected_reg101, actual_reg101, reg101_mask,
+                         expected_reg102, actual_reg102);
               } else {
-                ESP_LOGD(TAG, "[%s] Control readback verified: reg101=0x%04X reg102=%u",
-                         this->get_name().c_str(), actual_reg101, actual_reg102);
+                ESP_LOGD(TAG, "[%s] Control readback verified: reg101=0x%04X mask=0x%04X reg102=%u",
+                         this->get_name().c_str(), actual_reg101, reg101_mask, actual_reg102);
               }
 
               if (callback) callback(verified);

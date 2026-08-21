@@ -285,6 +285,11 @@ maximum target temperature; it never adopts an unknown controller default.
 Every control cycle keeps the vendor-required `101 -> 102 -> 103` write order,
 then reads registers 101 and 102 back. A mismatch retries the complete sequence
 twice and is exposed through `control_mismatch_sensor` when configured.
+While the controller is in standby, the readback deliberately ignores only the
+three PRG fan bits: Olimpia firmware retains the previous fan program while
+OFF. Power/standby, operating mode, CP and target temperature are still
+verified; fan-program readback becomes mandatory again as soon as the unit is
+ON.
 
 ## EMA Filtering
 
