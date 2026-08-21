@@ -1,142 +1,251 @@
-# Blackout recovery analysis - 2026-08-21
+# Blackout recovery analysis - 2026-08-21/22
 
-## Scope
+## Status and safety boundary
 
-This note records the investigation of fan and valve activity observed after a
-power failure and after deploying the blackout-recovery branch to the Kitchen,
-Living Room 1 and Living Room 2 fan coils. Times below are Europe/Rome.
+This note records the investigation of state loss and unexpected fan/valve
+activity after mains failures. Times are Europe/Rome.
+
+The issue is **not yet closed**. Commit `a308f75` corrects an undocumented EI
+value on the wire, but live evidence proves that EI was not the root cause and
+that the commit is not, by itself, a remedy for the output activity.
 
 No EEPROM register (address 200 or above) was written during this analysis.
+Registers 201, 223 and 231 must not be normalized by trial and error.
 
-## Evidence
+## Two different failures were initially conflated
 
-| Unit | Firmware build | HA power | Applied reg. 101 | Reg. 205 | Water | Physical result |
-| --- | --- | --- | --- | --- | --- | --- |
-| Living Room 1 | 2026-08-21 23:36, commit `2bab875` | OFF, target 24.0 C | `0x0083` | 10 (1.0 C) | 14-15 C | EV1 active, fan about 1000 rpm continuously |
-| Living Room 2 | 2026-08-21 22:14, commit `4ece460` | OFF, target 30.0 C | `0x4080` | 4 (0.4 C) | 24-25 C | normal boot fan run, then fan 0 and EV1 inactive |
-| Kitchen | 2026-08-21 21:57, commit `4ece460` | OFF, target 27.5 C | `0x4083` | 10 (1.0 C) | 13-14 C | earlier fan/EV1 cycles; fan 0 and EV1 inactive during the four-unit comparison |
-| Main Bedroom (control) | 2026-07-12 firmware | OFF, target 28.0 C, ambient about 30 C | not exposed | 4 (0.4 C) | 28 C | fan 0 and EV1 inactive |
+### 1. ESP8266 state loss
 
-Living Room 1 was stable and physically stopped with the July firmware before
-the test deployments. It started reporting fan/EV1 activity immediately after
-the first build containing the new blackout-recovery logic. The Climate Group
-Helper has synchronization disabled and did not issue the repeated changes.
+Recorder history shows the same recovery failure on all observed units, not
+only on Living Room 1 and Kitchen:
+
+| Event | Result after reconnect |
+| --- | --- |
+| 20 Aug about 21:38 | units reappeared as AUTO with default target 22 C |
+| 21 Aug about 13:34 | units reappeared as AUTO/default before being put OFF |
+| 21 Aug about 14:30 | the same AUTO/default recovery occurred again |
+
+The previous ESP8266 configuration did not use flash-backed preferences. State
+could therefore survive a software restart in RTC memory but was lost during a
+real power failure. `restore_from_flash: true`, a bounded
+`preferences.flash_write_interval`, validation/checksum of the saved record and
+a safe OFF fallback address this part of the incident. A state changed shortly
+before a power loss can still predate the buffered flash commit.
+
+### 2. Olimpia outputs active while the remote mailbox says STBY
+
+After the recovery firmware was installed, two units continued to show real
+fan and EV1 activity while Home Assistant commanded OFF:
+
+| Unit | Remote command/readback | Observed result |
+| --- | --- | --- |
+| Living Room 1 | STBY, first `0x4083`, later `0x0083`; target 30 then 24 C | repeated long fan/EV1 intervals, normally about 980-1080 rpm |
+| Kitchen | STBY+COOL `0x4083`; target 27.5 C | repeated fan/EV1 cycles lasting about 2-7 minutes |
+| Living Room 2 | STBY+COOL `0x4080`; target 30 C | short startup run, then fan 0 and EV1 inactive |
+| Main Bedroom | OFF; target 28 C | fan 0 and EV1 inactive in the comparison |
+
+From 21:45 until about 00:49, using only recorder periods with a numeric state,
+Living Room 1 reported EV1 active for 129.4 of 155.4 minutes (83.3%) and
+Kitchen for 81.3 of 170.9 minutes (47.6%). In the same window Living Room 2
+reported one two-minute fan interval after its reboot (1.1%) and Main Bedroom
+reported none. This quantitatively separates recurrent regulation from the
+ordinary startup run.
+
+Kitchen is the decisive counterexample to the earlier EI hypothesis: it cycles
+with the documented COOL field (`0x4083`). Living Room 1 continues under both
+`0x4083` and `0x0083`. EI=`00` remains undocumented and should not be used as a
+fallback, but it does not explain the two-unit split.
+
+The control-mismatch sensor is also narrower than its name suggests: it proves
+that registers 101 and 102 read back as written. It does **not** prove that the
+physical regulation loop is using the remote register bank.
 
 ## Vendor protocol constraints
 
-The local vendor specification
 `RDE109 rev7 rete MODBUS B0372-B0375-B0685-B0772-B0774-B0828-B0855.pdf`
-defines register 101 as follows:
+defines the remote command bank:
 
-- bit 7: STBY (`1` standby, `0` active);
-- bits 13-14: EI operating mode; the document defines only `01` heat and
-  `10` cool. It does **not** define `00` as AUTO;
-- bits 0-2: PRG fan program;
-- registers 101, 102 and 103 **must** be cyclically written in that order; the
-  suggested pause is 60 seconds;
-- EEPROM registers start at address 200 and must not be written periodically.
+- register 101 bit 7 is STBY; bits 13-14 define HEAT=`01` and COOL=`10`;
+- registers 101, 102 and 103 must be cyclically written in that order, with a
+  suggested pause of 60 seconds;
+- bits 8-11 are a communication timer marked "do not modify";
+- register 200 and above is EEPROM and has a limited number of writes;
+- the applicable kits must be configured for remote management (`rE`).
 
-The technical manual `20040924 Bi2 tecnico.pdf` additionally states that, in
-STBY, the fan output is off while electrovalve outputs can remain active. EV1
-alone therefore cannot be used to publish an active HA HVAC action. The same
-manual describes a communication fault only after more than five minutes with
-no master communication, so the existing 60-65 second interval is not the
-cause of a timeout.
+The official B0872 configuration sheet separately defines `CF=AU` as autonomous
+and `CF=rE` as remote, plus `bU=AS` for Modbus ASCII. The original standalone
+controller on which this repository is based also explicitly requires putting
+the fan coil in Remote mode before controlling it.
 
-## Four-unit EEPROM comparison
+The older technical manual `20040924 Bi2 tecnico.pdf` is useful for the control
+logic, although its exact PCB revision must not be assumed blindly:
 
-The following registers were read without writing anything. Fan-speed values
-are intentionally customized per room and are not treated as fault evidence.
+- local STBY/MAX/AUTO/etc. remains stored through a power failure;
+- local MAX is ON/OFF regulation at maximum fan speed;
+- in STBY the fan output is off, while electrovalve outputs may be energized;
+- DSW2 enables the fan in the cooling neutral band for factory testing;
+- a remote unit continues with the last received command after more than five
+  minutes without communication.
 
-| Register | Living Room 1 | Kitchen | Living Room 2 | Main Bedroom | Assessment |
+The live 60-second transactions are successful, so a five-minute communication
+timeout, slave-address loss and ordinary RS-485 corruption do not fit the
+observed recurrence.
+
+## Persistent-register comparison, corrected
+
+The values below were read only. Intentional room-specific fan-speed tuning is
+kept separate from control-state evidence.
+
+| Register | Living Room 1 | Kitchen | Living Room 2 | Main Bedroom | Interpretation |
 | --- | ---: | ---: | ---: | ---: | --- |
-| 201 | `0x0003` (3) | `0x0003` (3) | `0x0080` (128) | `0x0083` (131) | strong correlation; undocumented |
-| 205 | 10 | 10 | 4 | 4 | neutral-band difference; not sufficient to explain the fault |
-| 210 | 680 | 680 | 450 | 430 | intentional minimum-speed tuning |
-| 215 | 680 | 680 | 450 | 430 | intentional speed tuning |
-| 223 | 1 | 1 | 0 | 0 | strong correlation; undocumented |
-| 224 | `0x0280` | `0x0280` | `0x0084` | `0x0884` | varies even between healthy units; not a unique fault marker |
-| 231 | 200 | 200 | 300 | 280 | intentional speed tuning |
+| 201 | `0x0003` | `0x0003` | `0x0080` | `0x0083` | local persistent command word: affected pair active+MAX; controls STBY |
+| 205 | 10 | 10 | 4 | 4 | configured band/hysteresis difference |
+| 210 | 680 | 680 | 450 | 430 | intentional cooling minimum-speed tuning |
+| 215 | 680 | 680 | 450 | 430 | intentional fan-speed tuning |
+| 223 | 1 | 1 | 0 | 0 | clean correlation, exact semantics not documented |
+| 224 | `0x0280` | `0x0280` | `0x0084` | `0x0884` | varies between healthy units; not a unique fault marker |
+| 231 | 200 | 200 | 300 | 280 | local persistent setpoint: 20.0, 20.0, 30.0 and 28.0 C |
+| 233 | 5 | not captured in targeted Kitchen log | 5 | not captured | mode indicator; 5 means cooling in the available map |
 
-Registers 201 and 223 separate the two units that showed post-blackout activity
-from the two controls. Register 201 is especially suggestive because its value
-resembles the register-101 STBY/PRG bitmap: the affected pair has STBY clear and
-PRG=MAX, while the controls have STBY set. This remains an inference because the
-vendor document available for this board does not define registers 201 or 223.
-They must not be written blindly.
+The previous note incorrectly classified register 231 as a speed calibration.
+That is contradicted by the original reverse-engineering project ("current
+setpoint?") and by an independent implementation using the same 201/231/233
+map, which writes 231 as temperature x10. The actual values are also exact,
+plausible room setpoints.
 
-The comparison also supplies a decisive counterexample: Kitchen and Living
-Room 1 have identical values in all seven registers, but Kitchen is stopped by
-the older firmware's valid `STBY+COOL` command (`0x4083`), whereas Living Room 1
-continues at about 1000 rpm after commit `2bab875` sends `STBY+EI=00`
-(`0x0083`). Therefore the EEPROM differences may explain the state restored by
-the Olimpia controller after a blackout, but they are not sufficient to keep
-the fan running once a valid serial command is asserted.
+Register 201 has the same low-byte layout used for the local fan command:
+bits 0-2 select AUTO/MIN/NIGHT/MAX and bit 7 selects standby. Thus the affected
+pair is persistently `active + MAX`, while both controls are persistently
+standby. Register 231 adds a 20 C local target to the affected pair and register
+233 identifies cooling where captured.
 
-## Corrected software root cause
+The cross-check is exact: the affected pair's remote targets are 24/27.5 C but
+their local R231 remains 20 C, and their remote STBY conflicts with local
+R201=active. The controls' local targets are 30/28 C, matching their HA targets,
+and both local R201 values contain STBY. The only physical units whose local and
+remote banks disagree are the two units that keep running.
 
-Commit `2bab875` incorrectly described EI=`00` as a neutral AUTO value and
-canonicalized every OFF state to it. The vendor register map defines only
-EI=`10` for cooling and EI=`01` for heating. The live A/B result confirms that
-EI=`00` is not a safe standby fallback on these controllers.
+Together these values reproduce the physical symptom without inventing a bus
+fault: after a reboot, a controller using its autonomous/local bank would see
+ON, MAX, 20 C and cooling while the room is about 28 C and cold water is
+available. Meanwhile, the ESP can successfully write and read back the separate
+remote 101/102 mailbox as STBY and 24/27.5 C.
 
-STBY and EI are independent fields: setting STBY does not allow EI to be left
-undefined. OFF must retain the last documented COOL/HEAT mode; for a legacy
-OFF/AUTO state or a cooling-only configuration, it must use COOL.
+Register 223 strengthens the two-group split, but its meaning is not documented
+in the available official register map. It may be related to a controller
+configuration flag or to the adjacent hardware/function flags (for example the
+neutral-band test function). It must not be written to infer its meaning.
 
-The earlier fixes that restore the cyclic `101 -> 102 -> 103` sequence, avoid
-periodic EEPROM writes, validate flash state and keep HA `hvac_action` OFF while
-commanded OFF remain valid. EV1 alone still does not prove hydraulic valve flow
-because Olimpia documents electrovalve outputs as active in STBY on supported
-controllers.
+## Best-supported diagnosis
 
-## Implemented follow-up correction
+The best-supported diagnosis is a **remote-versus-autonomous configuration or
+control-authority mismatch on Living Room 1 and Kitchen**. Their persisted local
+command bank is active/MAX at 20 C in cooling, while the healthy controls have
+the local bank in standby. This explains all of the following at once:
 
-- Preserve the last documented COOL/HEAT EI value when entering STBY.
-- Migrate legacy OFF/AUTO flash records to STBY+COOL before the first Modbus
-  transaction; use STBY+COOL as the no-state fail-safe.
-- Restore the vendor-required periodic `101 -> 102 -> 103` transaction in STBY.
-- Stop preserving the controller's retained PRG bits in outgoing STBY writes.
-- Keep HA `hvac_action` OFF whenever commanded power is OFF, independently of
-  EV1, and downgrade the legacy EV1-in-standby diagnostic log from error.
-- Preserve idempotent handling of duplicate HA/Climate Group Helper calls.
-- Do not write any EEPROM configuration register.
+1. why the problem cleanly follows two physical controllers rather than a
+   shared ESPHome build or Home Assistant group;
+2. why a correct and verified remote STBY command is insufficient;
+3. why changing remote target/mode or cycling AUTO -> OFF did not clear it;
+4. why Kitchen and Living Room 1 have different duty cycles but the same
+   persistent control profile;
+5. why the problem became conspicuous after power failures, when the local
+   persistent bank was restored.
 
-The corrected source was compiled successfully with ESPHome 2026.6.2 for an
-ESP8266 `d1_mini_lite`, matching the installed boards.
+This is a high-confidence diagnosis, not yet a completed proof: the missing
+observation is the B0872 `CF` value on an affected unit versus a healthy unit.
+The public Modbus document does not expose a documented register for `CF`, so a
+raw EEPROM write is not an acceptable substitute for checking the supported
+configuration interface.
 
-The follow-up STBY+documented-EI correction was also compiled with the same
-ESPHome 2026.6.2 generated ESP8266 toolchain; the modified climate translation
-unit completed without warnings or errors.
+## Causes excluded or downgraded
 
-## Separate ESP8266 observation
+- **Climate Group Helper:** Kitchen is not governed by the Living Room group and
+  exhibits the same fault. The Living Room group also did not generate the
+  repeated one-minute writes seen in the device logs.
+- **EI=`00` alone:** Kitchen cycles with documented STBY+COOL; Living Room 1
+  cycles with both EI encodings.
+- **Modbus corruption:** normal transactions have zero error ratio and exact
+  101/102 readback. The approximately 18% ratio in one log was created by the
+  manual full-register dump probing unsupported addresses and receiving legal
+  exception 02 responses.
+- **Intentional fan-speed calibration:** it changes the RPM reached, not why a
+  controller runs while its remote command is STBY.
+- **Normal startup ventilation:** healthy controls show short synchronized runs
+  after power/reboot. The affected pair instead continues with recurring or
+  tens-of-minutes activity.
+- **ESPHome flash restore:** necessary to retain the HA state and setpoint, but
+  it cannot change which Olimpia register bank has control authority.
 
-The Main Bedroom log reports `Hardware WDT - Level1Int` for its previous boot.
-That unit was nevertheless OFF with fan and EV1 at zero during this comparison.
-The watchdog restart is therefore not evidence for the Olimpia output anomaly,
-but should be monitored independently because an ESP restart is exactly the
-event that exercises the blackout-recovery path.
+## Code audit
 
-## Acceptance test: Living Room 1 only
+Across the complete repository history inspected, normal climate control writes
+only volatile registers 101, 102 and 103. The only component path writing an
+EEPROM register is optional swing read-modify-write on 224, and it is disabled
+for the YAML under test (`supports_swing: false`). No automatic path writes
+201, 223 or 231. The direct diagnostic API service could write arbitrary
+registers, but there is no evidence that it was invoked for these addresses.
 
-1. Flash the corrected branch on Living Room 1 while leaving the other units
-   unchanged.
-2. At boot, confirm a log write with `Power: OFF`, `Mode: COOL`, valid target
-   and ambient values.
-3. Register 101 should have STBY set and EI=COOL: expected command `0x4080` for
-   fan AUTO. Readback may be `0x4083` if the controller retains PRG=MAX; this is
-   acceptable only while STBY is set and registers 15/16 return to zero.
-4. A short fan run immediately after reboot is accepted as controller startup
-   behavior. Within about two minutes the fan actual register must reach 0 and
-   remain 0 for at least ten minutes.
-5. HA must remain OFF with `hvac_action: off`; EV1 is observed separately.
-6. Confirm that the full control transaction repeats approximately every
-   60-65 seconds with no Modbus errors or control mismatch.
-7. With the user present, perform one controlled power cut. The saved target
-   and OFF state must return, followed by fan speed 0 after the startup period.
+The following recovery changes remain useful:
 
-If the fan still runs after this test, do not write EEPROM. Capture targeted
-read-only values for registers 9, 15, 16, 101, 201 and 223. A one-time
-normalization of register 201 may be evaluated only after its semantics are
-confirmed from authoritative documentation or a controlled test with physical
-access to the unit.
+- flash-backed, validated ESP8266 state with a fail-safe OFF fallback;
+- serialized `101 -> 102 -> 103` writes and bounded readback retries;
+- idempotent duplicate HA calls;
+- no periodic EEPROM writes;
+- a documented COOL/HEAT EI value rather than EI=`00` as a fallback.
+
+The following caveats remain:
+
+- `a308f75` is a protocol cleanup, not the physical-output fix;
+- verification of 101/102 validates the mailbox, not fan/valve shutdown;
+- forcing HA `hvac_action` to OFF can hide the physical anomaly, so registers 9,
+  15 and 16 must remain separate diagnostics;
+- the communication-timer bits in register 101 are documented as "do not
+  modify" and deserve a separate compatibility review, but the units with a
+  captured 101 readback currently show them as zero and they do not explain the
+  two-unit split.
+
+## Next controlled test (user present)
+
+1. Do **not** change EEPROM registers through the ESPHome write service.
+2. Identify the exact control kit/model; for B0872, enter the supported board
+   configuration and read `CF`, `bU` and `Ad` on Living Room 1 and Living Room 2.
+3. Expected discriminant: affected Living Room 1 is `CF=AU` while the healthy
+   control is `CF=rE`. `bU` must be `AS`; the address must match the ESP YAML.
+4. If and only if `CF=AU` is confirmed, change it through the official panel to
+   `rE`, power-cycle as the manual requires, and repeat read-only captures of
+   9, 15, 16, 101, 201, 223, 231 and 233. Do not normalize the local bank.
+5. Repeat on Kitchen only after Living Room 1 passes the test.
+6. If both units already report `CF=rE`, stop: capture the configuration screen
+   and escalate the R201/R223 split to Olimpia support before any persistent
+   register is written.
+
+Acceptance criteria after the supported configuration change:
+
+- HA OFF and register 101 STBY remain stable;
+- after the ordinary short startup interval, registers 15 and 16 stay at zero
+  for at least 15 minutes;
+- no recurring fan/EV1 cycle occurs while OFF;
+- after waiting beyond the configured ESP flash-write interval, a controlled
+  blackout restores the saved OFF state and target temperature;
+- Kitchen is modified only after the single-unit A/B result is conclusive.
+
+## Separate observations
+
+The Main Bedroom log reports a previous `Hardware WDT - Level1Int`. The unit was
+nevertheless OFF with fan and EV1 at zero during this comparison, so that event
+is not the cause of the two-unit output pattern. Monitor it separately.
+
+## External references
+
+- Official B0872 board-configuration sheet (includes Italian and English):
+  <https://www.olimpiasplendid.fr/Downloadfile/OS263997>
+- Official B0872 installation/use manual; third-party Modbus requires Remote
+  configuration:
+  <https://www.olimpiasplendid.fr/Downloadfile/OS263995>
+- Original standalone controller and Remote-mode prerequisite:
+  <https://github.com/dumpfheimer/olimpia_splendid_bi2_modbus_controller>
+- Original reverse-engineered persistent-register notes:
+  <https://github.com/dumpfheimer/olimpia_splendid_bi2_modbus_controller/blob/master/registers.txt>
+- Independent 201/231/233 usage used only as corroborating evidence:
+  <https://community.home-assistant.io/t/template-climate-action-modbus-not-work/577371>
