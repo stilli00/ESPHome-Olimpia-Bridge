@@ -289,7 +289,10 @@ While the controller is in standby, the readback deliberately ignores only the
 three PRG fan bits: Olimpia firmware retains the previous fan program while
 OFF. Power/standby, operating mode, CP and target temperature are still
 verified; fan-program readback becomes mandatory again as soon as the unit is
-ON.
+ON. Standby writes also preserve the valid PRG bits read from the controller.
+This makes the periodic control transaction idempotent and prevents some
+controllers from repeatedly starting their fan and EV1 valve when the saved
+fan program differs from the value retained by the Olimpia board.
 
 ## EMA Filtering
 

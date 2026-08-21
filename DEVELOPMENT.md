@@ -61,6 +61,8 @@ This document provides detailed technical information about the Olimpia Bridge E
    - Read registers 101 and 102 back after every control transaction
    - Ignore only register 101 PRG fan bits while STBY is active because the
      controller retains the previous fan program while OFF
+   - Preserve the controller's valid PRG bits in subsequent STBY writes so the
+     periodic transaction does not alternate the fan program while OFF
    - Verify PRG fan bits again whenever the unit is ON
    - Retry the complete 101 → 102 → 103 sequence twice on mismatch
    - Update HA interface accordingly
@@ -189,4 +191,3 @@ graph TB
    - Last known good value
    - EMA reset on timeout
    - Trend validation
-

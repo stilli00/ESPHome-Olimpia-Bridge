@@ -492,14 +492,15 @@ void OlimpiaBridgeClimate::perform_control_registers_cycle_(uint8_t retries_left
                               ? 0
                               : static_cast<uint16_t>(std::lround(this->external_ambient_temperature_ * 10.0f));
 
-  ESP_LOGI(TAG, "[%s] Writing control → Power: %s | Mode: %s | Fan: %s | Preset: %s | Target: %.1f°C | Ambient: %.1f°C",
+  ESP_LOGI(TAG, "[%s] Writing control → Power: %s | Mode: %s | Fan: %s | Preset: %s | Target: %.1f°C | Ambient: %.1f°C | Reg101: 0x%04X",
            this->get_name().c_str(),
            this->on_ ? "ON" : "OFF",
            mode_to_string(this->mode_),
            fan_speed_to_string(this->fan_speed_),
            presets_to_uppercase(this->custom_preset_).c_str(),
            this->target_temperature,
-           this->external_ambient_temperature_);
+           this->external_ambient_temperature_,
+           reg101);
 
   this->handler_->write_register(
       this->address_, 101, reg101,
@@ -573,9 +574,6 @@ void OlimpiaBridgeClimate::perform_control_registers_cycle_(uint8_t retries_left
 
 void OlimpiaBridgeClimate::verify_control_registers_(uint16_t expected_reg101, uint16_t expected_reg102,
                                                       std::function<void(bool)> callback) {
-  static constexpr uint16_t CONTROL_STATE_MASK = 0x7080u;
-  static constexpr uint16_t FAN_PROGRAM_MASK = 0x0007u;
-
   this->handler_->read_register(
       this->address_, 101, 1,
       [this, expected_reg101, expected_reg102, callback](bool ok101, const std::vector<uint16_t> &data101) {
@@ -590,6 +588,7 @@ void OlimpiaBridgeClimate::verify_control_registers_(uint16_t expected_reg101, u
         }
 
         const uint16_t actual_reg101 = data101[0];
+        this->remember_device_fan_program_(actual_reg101);
         if (this->applied_control_register_sensor_) {
           this->applied_control_register_sensor_->publish_state(actual_reg101);
         }
@@ -705,7 +704,37 @@ void OlimpiaBridgeClimate::update_state_from_parsed(const ParsedState &parsed) {
 
 // --- Compose Register 101 from State ---
 uint16_t OlimpiaBridgeClimate::get_status_register() {
-  return this->build_command_register(this->on_, this->mode_, this->fan_speed_);
+  uint16_t reg101 = this->build_command_register(this->on_, this->mode_, this->fan_speed_);
+
+  // Olimpia controllers can retain their previous PRG bits while STBY is
+  // active. Rewriting a different PRG value every minute was observed to keep
+  // some units physically cycling their fan and EV1 valve even though the
+  // standby bit was accepted. Preserve the controller's valid PRG value while
+  // OFF; the configured fan program is applied normally on the next ON
+  // command.
+  if (!this->on_ && this->has_device_fan_program_bits_) {
+    reg101 = merge_fan_program_bits(reg101, this->device_fan_program_bits_);
+  }
+
+  return reg101;
+}
+
+void OlimpiaBridgeClimate::remember_device_fan_program_(uint16_t reg101) {
+  const uint8_t fan_program = static_cast<uint8_t>(reg101 & FAN_PROGRAM_MASK);
+
+  // Values 4..7 are reserved/unknown. Never mirror an unsupported program
+  // back to the controller.
+  if (!is_valid_fan_program_bits(fan_program)) {
+    ESP_LOGW(TAG, "[%s] Ignoring unsupported device PRG bits 0x%X from reg101=0x%04X",
+             this->get_name().c_str(), fan_program, reg101);
+    return;
+  }
+
+  if (!this->has_device_fan_program_bits_ || this->device_fan_program_bits_ != fan_program) {
+    ESP_LOGD(TAG, "[%s] Remembered device PRG bits: %u", this->get_name().c_str(), fan_program);
+  }
+  this->device_fan_program_bits_ = fan_program;
+  this->has_device_fan_program_bits_ = true;
 }
 
 // --- External Ambient Temperature from HA ---
@@ -870,6 +899,7 @@ void OlimpiaBridgeClimate::restore_or_refresh_state() {
       }
 
       uint16_t reg101 = data101[0];
+      this->remember_device_fan_program_(reg101);
       ParsedState parsed = parse_command_register(reg101);
 
       ESP_LOGD(TAG, "[%s] Read 101: 0x%04X → ON=%d MODE=%d FAN=%d", this->get_name().c_str(),
