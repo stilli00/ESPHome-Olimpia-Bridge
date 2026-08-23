@@ -175,9 +175,60 @@ bridge error ratio remained zero. Kitchen's cumulative bridge ratio continued
 to fall to about 1.53%, while its device-specific ratio remained zero; this is
 consistent with old diagnostic-probe errors, not current traffic failures.
 
-The physical-output issue is therefore resolved in ordinary operation. The
-remaining acceptance gate before fleet rollout is a controlled power-loss test
-of flash-backed OFF/target recovery on the latest firmware.
+The physical-output issue is therefore resolved in ordinary operation.
+
+#### Controlled all-unit power-loss acceptance test
+
+On 23 August the latest functional firmware (`b26fc2a`) was installed on Living
+Room 1, Living Room 2 and Kitchen. Before the test, the three units were held
+OFF for longer than the configured 30-second flash-write interval with distinct
+saved states: Living Room 1 at 26.3 C/LOW, Living Room 2 at 24.0 C/LOW and
+Kitchen at 24.0 C/AUTO. Their physical outputs were zero and control mismatch
+was zero. The user then removed power from the common fan-coil circuit for
+approximately 15 seconds, necessarily power-cycling updated and older units
+together.
+
+At reconnect, all three updated units immediately published and applied their
+exact saved mode, target and fan mode. Living Room 1 and 2 read back R101
+`0x4081`; Kitchen read back `0x4080`; R102 was respectively 263, 240 and 240.
+Control mismatch, EV1, fan RPM and unexpected-valve activity were all zero.
+Four subsequent periodic OFF checks showed no state drift, rewrite, valve or
+fan activity. The identical cumulative bridge error ratio on the three units
+fell from about 4.76% through 3.03%, 2.22%, 1.75% and 1.23%, then to about
+0.53% after further successful traffic. This is consistent with a fixed small
+number of start-up timeouts rather than accumulating operational failures.
+
+A post-blackout functional cycle then commanded COOL at 24 C. Applied R101 was
+`0x4001` on both Living Room units and `0x4000` on Kitchen, R102 was 240 and
+control mismatch remained zero. All three EV1 outputs opened; after the normal
+controller delay the measured fan speeds were about 596, 436 and 784 rpm.
+The following OFF applied `0x4081`, `0x4081` and `0x4080`; within 15 seconds all
+three EV1 and fan readings were zero. They remained zero through the following
+periodic cycle with no unexpected-valve flag.
+
+The simultaneous reboot also provided a useful A/B observation. Camera Bianca,
+Main Bedroom and Studio, still running the older firmware, initially returned
+as AUTO with a null target instead of their saved OFF state. The three updated
+units recovered exactly. Guest Bedroom was already unavailable before the test
+and cannot be evaluated. Its intermittent disappearance is a known Wi-Fi
+coverage limitation at that location, not evidence of a fan-coil or bridge
+fault; the user plans to improve the radio infrastructure separately. Studio
+was subsequently restored to OFF and its fan and valve reached zero; its older
+post-reboot entity exposed only 23-30 C and AUTO/LOW/HIGH, so the formerly
+visible 22 C/QUIET values could not be restored through HA services.
+
+One separate pre-test event remains recorded: Kitchen rebooted once 27 seconds
+after the first COOL command following its OTA update, before the 30-second
+flash interval had elapsed, and therefore restored the preceding flash state.
+The repeated command remained stable beyond the interval, and Kitchen then
+passed the real power-loss test above. No EEPROM register was written during
+any part of this acceptance test.
+
+The controlled power-loss gate and the post-reboot functional cycle therefore
+pass on all three updated devices. The firmware is suitable for controlled
+rollout to the remaining reachable units, preserving the ESP8266
+`restore_from_flash: true` and `preferences.flash_write_interval: 30s` YAML
+requirements.
 
 Separately, the HACS Climate Group Helper entry for Living Room contained the
 nonexistent member `climate.fancoil_salotto_2_fancoil_salotto_1`. The real second
