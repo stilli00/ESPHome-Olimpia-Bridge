@@ -143,6 +143,15 @@ bus, and materially strengthens `CF=AU` as the explanation for the affected
 units. Studio must be returned to `CF=rE` through the panel and power-cycled
 after the comparison. No raw EEPROM register was written over Modbus.
 
+Studio was then returned to `CF=rE` and power-cycled. Its older firmware
+reappeared as `COOL`, target 22 C, and autonomous cooling briefly restarted at
+11:16:42. HA sent OFF at 11:16:53; at the next physical-output poll, 11:17:46,
+both EV1 and fan were zero and they remained zero through the 11:20:32 check.
+The device-specific error ratio stayed zero and successful bus traffic kept
+reducing the cumulative bridge ratio. The controlled A/B result is therefore
+clear: the same hardware keeps communicating in both settings, but honors the
+remote OFF only in `CF=rE`.
+
 Separately, the HACS Climate Group Helper entry for Living Room contained the
 nonexistent member `climate.fancoil_salotto_2_fancoil_salotto_1`. The real second
 member is `climate.fancoil_salotto_2_fancoil_salotto_2`. The entry was corrected
