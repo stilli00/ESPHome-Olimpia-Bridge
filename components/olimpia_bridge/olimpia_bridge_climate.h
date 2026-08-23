@@ -8,6 +8,7 @@
 #include "esphome/core/preferences.h"
 #include "esphome/components/climate/climate.h"
 #include "esphome/components/sensor/sensor.h"
+#include "control_readback.h"
 #include "modbus_ascii_handler.h"
 
 namespace esphome {
@@ -23,8 +24,6 @@ static constexpr uint32_t EXTERNAL_TEMP_FLASH_WRITE_INTERVAL_MS = 3600000;  // 1
 static constexpr uint32_t EMA_INACTIVITY_RESET_MS = 900000;                  // 15 minutes
 static constexpr uint32_t CONTROL_VERIFY_DELAY_MS = 150;
 static constexpr uint8_t CONTROL_WRITE_VERIFY_RETRIES = 2;
-static constexpr uint16_t CONTROL_STATE_MASK = 0x7080u;
-static constexpr uint16_t FAN_PROGRAM_MASK = 0x0007u;
 
 // --- Operating modes (EI field in register 101) ---
 // Olimpia documents only HEATING (01) and COOLING (10). AUTO (00) is kept
@@ -246,6 +245,11 @@ class OlimpiaBridgeClimate : public climate::Climate, public Component {
   // written in a follow-up transaction and callbacks run after it completes.
   bool control_cycle_in_progress_{false};
   bool control_cycle_pending_{false};
+  // True only when the last successful readback matched every field that the
+  // controller is expected to preserve. A false value does not necessarily
+  // mean that the safety-critical command failed: some controllers accept
+  // power/mode/target while retaining a different PRG fan value.
+  bool last_control_readback_exact_{false};
   std::vector<std::function<void(bool)>> control_cycle_callbacks_;
 
   // Per-device Modbus request tracking

@@ -1,0 +1,67 @@
+esphome:
+  name: olimpia-bridge-compile-test
+
+esp8266:
+  board: d1_mini_lite
+  restore_from_flash: true
+
+logger:
+  level: DEBUG
+  logs:
+    modbus_ascii: WARN
+
+api:
+
+wifi:
+  ssid: "compile-test"
+  password: "compile-test-password"
+
+external_components:
+  - source:
+      type: local
+      path: ../components
+    components: [olimpia_bridge]
+
+uart:
+  id: modbus_uart
+  tx_pin:
+    number: GPIO5
+    inverted: true
+  rx_pin:
+    number: GPIO2
+    inverted: true
+  baud_rate: 9600
+  data_bits: 7
+  stop_bits: 1
+  parity: EVEN
+
+olimpia_bridge:
+  id: modbus_ascii_bridge
+  uart_id: modbus_uart
+  en_pin: GPIO0
+  error_ratio_sensor:
+    name: "Compile Test Modbus Error Ratio"
+  climates:
+    - name: "Compile Test Fancoil"
+      id: compile_test_fancoil
+      address: 1
+      min_temperature: 23.0
+      max_temperature: 30.0
+      target_temperature_step: 0.1
+      disable_mode_auto: true
+      disable_mode_heating: true
+      disable_fan_quiet: true
+      water_temperature_sensor:
+        name: "Compile Test Water Temperature"
+      applied_control_register_sensor:
+        name: "Compile Test Applied Control Register"
+      applied_target_temperature_sensor:
+        name: "Compile Test Applied Target Temperature"
+      control_mismatch_sensor:
+        name: "Compile Test Control Mismatch"
+      valve_open_sensor:
+        name: "Compile Test Valve Open"
+      chiller_request_sensor:
+        name: "Compile Test Chiller Request"
+      fan_actual_register_sensor:
+        name: "Compile Test Fan Actual Register"

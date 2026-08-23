@@ -285,6 +285,12 @@ void OlimpiaBridgeClimate::setup() {
              this->get_name().c_str(), this->target_temperature);
   }
 
+  // Publish the validated persisted (or fail-safe) state immediately. The
+  // Modbus recovery that follows is asynchronous; without this publication HA
+  // can temporarily expose constructor defaults and send misleading group
+  // commands while the controller is still being verified.
+  this->sync_and_publish();
+
   // Read water temp from device
   this->read_water_temperature();
 
@@ -342,17 +348,15 @@ climate::ClimateTraits OlimpiaBridgeClimate::traits() {
 
 // --- Home Assistant control callback ---
 void OlimpiaBridgeClimate::control(const climate::ClimateCall &call) {
-  if (this->component_state_ != ComponentState::RUNNING) {
-    ESP_LOGW(TAG, "[%s] Control is blocked during boot/recovery.", this->get_name().c_str());
-    return;
-  }
-
+  const bool recovery_command = this->component_state_ != ComponentState::RUNNING;
   bool state_changed = false;
+  bool accepted_request = false;
 
   // Handle target temperature change
   if (call.get_target_temperature().has_value()) {
     const float requested_target = *call.get_target_temperature();
     if (this->is_target_temperature_valid_(requested_target)) {
+      accepted_request = true;
       if (std::abs(this->target_temperature - requested_target) > 0.01f) {
         this->target_temperature = requested_target;
         ESP_LOGI(TAG, "[%s] Target temperature set to %.1f°C", this->get_name().c_str(),
@@ -408,6 +412,7 @@ void OlimpiaBridgeClimate::control(const climate::ClimateCall &call) {
         break;
     }
     if (mode_accepted) {
+      accepted_request = true;
       state_changed |= this->on_ != previous_on || this->mode_ != previous_mode;
     }
   }
@@ -426,12 +431,14 @@ void OlimpiaBridgeClimate::control(const climate::ClimateCall &call) {
       ESP_LOGW(TAG, "[%s] Refusing unsupported or disabled fan mode", this->get_name().c_str());
     }
     if (fan_accepted) {
+      accepted_request = true;
       state_changed |= this->fan_speed_ != previous_fan_speed;
     }
   }
 
   // Handle swing mode change
   if (this->supports_swing_ && call.get_swing_mode().has_value()) {
+    accepted_request = true;
     const bool requested_swing = (*call.get_swing_mode() == climate::CLIMATE_SWING_VERTICAL);
     if (this->swing_on_ != requested_swing) {
       this->swing_on_ = requested_swing;
@@ -443,6 +450,7 @@ void OlimpiaBridgeClimate::control(const climate::ClimateCall &call) {
   // Handle custom preset change
   // Note: get_custom_preset() returns StringRef in ESPHome 2026.1.0+ (empty if not set)
   if (this->presets_enabled_ && !call.get_custom_preset().empty()) {
+    accepted_request = true;
     const std::string requested_preset(call.get_custom_preset());
     if (this->custom_preset_ != requested_preset) {
       this->custom_preset_ = requested_preset;
@@ -450,11 +458,36 @@ void OlimpiaBridgeClimate::control(const climate::ClimateCall &call) {
     }
   }
 
-  if (state_changed) {
-    this->save_state_to_flash();
-    this->write_control_registers_cycle([this](bool verified) {
-      if (!verified) {
+  // During boot/recovery an accepted request is authoritative even when it is
+  // redundant with the persisted state. Reassert it on the bus so OFF can
+  // always supersede a stuck recovery transaction. Do not write flash again
+  // for a redundant request.
+  const bool force_recovery_write = recovery_command && accepted_request;
+  if (state_changed || force_recovery_write) {
+    if (state_changed) this->save_state_to_flash();
+    this->sync_and_publish();
+
+    if (recovery_command) {
+      this->component_state_ = ComponentState::RECOVERING;
+      ESP_LOGW(TAG, "[%s] Accepting and reasserting HA control during recovery.",
+               this->get_name().c_str());
+    }
+
+    this->write_control_registers_cycle([this, recovery_command](bool critical_fields_verified) {
+      if (!critical_fields_verified) {
+        if (recovery_command) this->component_state_ = ComponentState::BOOTING;
         ESP_LOGE(TAG, "[%s] Control command could not be verified on the device", this->get_name().c_str());
+      } else if (recovery_command) {
+        this->component_state_ = ComponentState::RUNNING;
+        if (this->last_control_readback_exact_) {
+          ESP_LOGI(TAG, "[%s] Recovery superseded by a verified HA control command; component is RUNNING.",
+                   this->get_name().c_str());
+        } else {
+          ESP_LOGW(TAG,
+                   "[%s] Recovery superseded by an HA command whose critical fields were verified; "
+                   "the fan PRG mismatch remains diagnostic and the component is RUNNING.",
+                   this->get_name().c_str());
+        }
       }
       this->update_climate_action_from_valve_status();
     });
@@ -515,6 +548,8 @@ void OlimpiaBridgeClimate::write_control_registers_cycle(std::function<void(bool
 }
 
 void OlimpiaBridgeClimate::perform_control_registers_cycle_(uint8_t retries_left) {
+  this->last_control_readback_exact_ = false;
+
   if (!this->is_target_temperature_valid_(this->target_temperature)) {
     ESP_LOGE(TAG, "[%s] Cannot write invalid target %.1f°C", this->get_name().c_str(),
              this->target_temperature);
@@ -650,34 +685,42 @@ void OlimpiaBridgeClimate::verify_control_registers_(uint16_t expected_reg101, u
                 this->applied_target_temperature_sensor_->publish_state(actual_reg102 * 0.1f);
               }
 
-              // The Olimpia controller retains its previous PRG fan bits while
-              // STBY is active, even after accepting a new register 101 value.
-              // Verify the fan program only while the unit is ON; power,
-              // operating mode and CP remain mandatory in both states.
-              const bool expected_standby = (expected_reg101 & 0x0080u) != 0;
-              const uint16_t reg101_mask =
-                  expected_standby ? CONTROL_STATE_MASK : (CONTROL_STATE_MASK | FAN_PROGRAM_MASK);
-              const bool reg101_matches =
-                  (actual_reg101 & reg101_mask) == (expected_reg101 & reg101_mask);
-              const bool reg102_matches = actual_reg102 == expected_reg102;
-              const bool verified = reg101_matches && reg102_matches;
+              // Power/STBY, EI mode, CP and target are the safety-critical
+              // control fields. PRG is still checked while ON, but a PRG-only
+              // mismatch must not deadlock recovery and block a later OFF
+              // command. Some controllers demonstrably accept the critical
+              // fields while retaining MAX instead of the requested AUTO.
+              const auto readback = evaluate_control_readback(
+                  expected_reg101, expected_reg102, actual_reg101, actual_reg102);
+              this->last_control_readback_exact_ = readback.exact_match;
 
               if (this->control_mismatch_sensor_) {
-                this->control_mismatch_sensor_->publish_state(verified ? 0.0f : 1.0f);
+                this->control_mismatch_sensor_->publish_state(readback.exact_match ? 0.0f : 1.0f);
               }
 
-              if (!verified) {
+              if (!readback.critical_fields_match) {
                 ESP_LOGE(TAG,
-                         "[%s] Control readback mismatch: reg101 expected=0x%04X actual=0x%04X mask=0x%04X; "
+                         "[%s] Critical control readback mismatch: reg101 expected=0x%04X actual=0x%04X mask=0x%04X; "
                          "reg102 expected=%u actual=%u",
-                         this->get_name().c_str(), expected_reg101, actual_reg101, reg101_mask,
+                         this->get_name().c_str(), expected_reg101, actual_reg101, CONTROL_STATE_MASK,
                          expected_reg102, actual_reg102);
+              } else if (!readback.fan_program_match) {
+                ESP_LOGW(TAG,
+                         "[%s] Critical control readback verified, but fan PRG differs: "
+                         "expected=%u actual=%u (reg101 expected=0x%04X actual=0x%04X). "
+                         "Continuing in RUNNING state with control_mismatch=1 so HA commands remain available.",
+                         this->get_name().c_str(), expected_reg101 & FAN_PROGRAM_MASK,
+                         actual_reg101 & FAN_PROGRAM_MASK, expected_reg101, actual_reg101);
               } else {
                 ESP_LOGD(TAG, "[%s] Control readback verified: reg101=0x%04X mask=0x%04X reg102=%u",
-                         this->get_name().c_str(), actual_reg101, reg101_mask, actual_reg102);
+                         this->get_name().c_str(), actual_reg101,
+                         (expected_reg101 & 0x0080u) != 0
+                             ? CONTROL_STATE_MASK
+                             : (CONTROL_STATE_MASK | FAN_PROGRAM_MASK),
+                         actual_reg102);
               }
 
-              if (callback) callback(verified);
+              if (callback) callback(readback.critical_fields_match);
             });
       });
 }
@@ -936,18 +979,25 @@ void OlimpiaBridgeClimate::restore_or_refresh_state() {
                        device_reset ? "device in factory-default state" : "device has previous state",
                        this->target_temperature, mode_to_string(this->mode_), fan_speed_to_string(this->fan_speed_),
                        this->swing_on_ ? "ON" : "OFF");
-              this->write_control_registers_cycle([this](bool verified) {
-                if (!verified) {
+              this->write_control_registers_cycle([this](bool critical_fields_verified) {
+                if (!critical_fields_verified) {
                   this->component_state_ = ComponentState::BOOTING;
-                  ESP_LOGE(TAG, "[%s] Boot restore was not verified; component will retry.",
+                  ESP_LOGE(TAG, "[%s] Boot restore critical fields were not verified; component will retry.",
                            this->get_name().c_str());
                   return;
                 }
                 this->component_state_ = ComponentState::RUNNING;
                 this->update_climate_action_from_valve_status();
-                ESP_LOGI(TAG,
-                         "[%s] Boot complete, validated saved state applied and read back. Component is RUNNING.",
-                         this->get_name().c_str());
+                if (this->last_control_readback_exact_) {
+                  ESP_LOGI(TAG,
+                           "[%s] Boot complete, validated saved state applied and read back. Component is RUNNING.",
+                           this->get_name().c_str());
+                } else {
+                  ESP_LOGW(TAG,
+                           "[%s] Boot complete: power, mode and target were applied, but fan PRG differs. "
+                           "Component is RUNNING and control_mismatch remains set.",
+                           this->get_name().c_str());
+                }
               });
             } else {
               ESP_LOGE(TAG,
@@ -956,10 +1006,10 @@ void OlimpiaBridgeClimate::restore_or_refresh_state() {
                        this->get_name().c_str(), parsed.on, mode_to_string(parsed.mode),
                        fan_speed_to_string(parsed.fan_speed), target, this->target_temperature);
               this->save_state_to_flash();
-              this->write_control_registers_cycle([this](bool verified) {
-                if (!verified) {
+              this->write_control_registers_cycle([this](bool critical_fields_verified) {
+                if (!critical_fields_verified) {
                   this->component_state_ = ComponentState::BOOTING;
-                  ESP_LOGE(TAG, "[%s] Fail-safe boot state was not verified; component will retry.",
+                  ESP_LOGE(TAG, "[%s] Fail-safe boot critical fields were not verified; component will retry.",
                            this->get_name().c_str());
                   return;
                 }
@@ -1272,9 +1322,10 @@ void OlimpiaBridgeClimate::periodic_sync() {
   // Olimpia explicitly requires 101 -> 102 -> 103 to be cyclically rewritten
   // in every operating state, including STBY. This is the communication
   // keep-alive and also reasserts the persisted state after a controller reset.
-  this->write_control_registers_cycle([this, read_periodic_diagnostics](bool verified) {
-    if (!verified) {
-      ESP_LOGE(TAG, "[%s] Periodic control transaction was not verified", this->get_name().c_str());
+  this->write_control_registers_cycle([this, read_periodic_diagnostics](bool critical_fields_verified) {
+    if (!critical_fields_verified) {
+      ESP_LOGE(TAG, "[%s] Periodic control transaction critical fields were not verified",
+               this->get_name().c_str());
     }
     read_periodic_diagnostics();
   });

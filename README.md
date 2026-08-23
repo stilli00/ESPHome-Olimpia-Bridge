@@ -271,7 +271,7 @@ data:
 | `target_temperature_step` | float | No | `0.5` | Temperature adjustment step |
 | `applied_control_register_sensor` | Sensor | No | - | Register 101 read back after each control transaction |
 | `applied_target_temperature_sensor` | Sensor | No | - | Register 102 target read back from the device |
-| `control_mismatch_sensor` | Sensor | No | - | `1` when registers 101/102 do not match the command, otherwise `0` |
+| `control_mismatch_sensor` | Sensor | No | - | `1` when the readback is not an exact semantic match (including PRG while ON), otherwise `0` |
 | `unexpected_valve_activity_sensor` | Sensor | No | - | Legacy diagnostic: `1` when EV1 is active in STBY; Olimpia documents this as normal on supported controllers |
 
 ### Safe blackout recovery
@@ -287,18 +287,24 @@ define `00` as a neutral AUTO value. Legacy OFF/AUTO flash records are therefore
 migrated to STBY+COOL before the first Modbus write.
 
 Every control cycle keeps the vendor-required `101 -> 102 -> 103` write order,
-then reads registers 101 and 102 back. A mismatch retries the complete sequence
-twice and is exposed through `control_mismatch_sensor` when configured.
+then reads registers 101 and 102 back. A mismatch in power/standby, EI mode, CP
+or target retries the complete sequence twice. Any non-exact readback is exposed
+through `control_mismatch_sensor` when configured.
 While the controller is in standby, the readback deliberately ignores only the
 three PRG fan bits: Olimpia firmware retains the previous fan program while
 OFF. Power/standby, operating mode, CP and target temperature are still
-verified; fan-program readback becomes mandatory again as soon as the unit is
-ON. The complete `101 -> 102 -> 103` transaction is also sent periodically in
-STBY, as required by the Olimpia protocol; only EEPROM registers at address 200
-and above are excluded from periodic writes.
+verified. While ON, a PRG mismatch remains visible as `control_mismatch=1` and
+is logged, but it does not keep the component permanently in recovery: Home
+Assistant must remain able to issue an OFF command. The complete
+`101 -> 102 -> 103` transaction is also sent periodically in STBY, as required
+by the Olimpia protocol; only EEPROM registers at address 200 and above are
+excluded from periodic writes.
 Home Assistant control calls are idempotent: requests that already match the
 desired mode, setpoint, fan, swing and preset do not write flash or Modbus.
 This also makes grouped climate entities safe from redundant repeated calls.
+During boot/recovery, however, an accepted HA request is deliberately reasserted
+on Modbus even when redundant, without another flash write. This guarantees that
+OFF can supersede a recovery transaction instead of being blocked by it.
 
 ## EMA Filtering
 

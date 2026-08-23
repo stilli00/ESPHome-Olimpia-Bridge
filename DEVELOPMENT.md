@@ -67,8 +67,12 @@ This document provides detailed technical information about the Olimpia Bridge E
      both ON and STBY states
    - Treat duplicate Home Assistant control calls as no-ops, without flash or
      Modbus writes, including calls propagated through climate groups
-   - Verify PRG fan bits again whenever the unit is ON
-   - Retry the complete 101 → 102 → 103 sequence twice on mismatch
+   - While ON, verify PRG and expose a mismatch diagnostically, but do not let a
+     PRG-only difference deadlock recovery or block a later OFF command
+   - Retry the complete 101 → 102 → 103 sequence twice only when mandatory
+     power/standby, EI, CP or target fields fail readback
+   - Accept controls during recovery; reassert redundant commands without a
+     flash write so OFF always remains available
    - Update HA interface accordingly
 
 ## 📊 Register Map Details

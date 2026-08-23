@@ -1,4 +1,4 @@
-# Blackout recovery analysis - 2026-08-21/22
+# Blackout recovery analysis - 2026-08-21/23
 
 ## Status and safety boundary
 
@@ -8,6 +8,11 @@ activity after mains failures. Times are Europe/Rome.
 The issue is **not yet closed**. Commit `a308f75` corrects an undocumented EI
 value on the wire, but live evidence proves that EI was not the root cause and
 that the commit is not, by itself, a remedy for the output activity.
+
+The 23 August capture also exposed and corrected a separate software recovery
+deadlock. That correction restores command availability and truthful group
+membership; it does not supersede the physical remote-authority test described
+below.
 
 No EEPROM register (address 200 or above) was written during this analysis.
 Registers 201, 223 and 231 must not be normalized by trial and error.
@@ -59,6 +64,44 @@ fallback, but it does not explain the two-unit split.
 The control-mismatch sensor is also narrower than its name suggests: it proves
 that registers 101 and 102 read back as written. It does **not** prove that the
 physical regulation loop is using the remote register bank.
+
+### 3. Recovery deadlock and stale Living Room group member (23 August)
+
+After the overnight power cycle, Living Room 1 and Kitchen both loaded a valid
+saved state (`COOL`, `AUTO`, target 27.5 C), wrote register 101 as `0x4000` and
+successfully restored register 102 to 275. Their controllers consistently read
+register 101 back as `0x4003`: power, COOL mode and CP matched, but PRG remained
+MAX instead of AUTO. Living Room 2 read back the exact requested `0x4000`.
+
+The recovery build treated that PRG-only difference as total transaction
+failure. It retried every 15 seconds, never entered RUNNING, did not execute
+periodic diagnostics and rejected every Home Assistant control call, including
+OFF. The resulting HA entity showed constructor/stale values rather than the
+validated saved state. This was a real software safety defect even though the
+different PRG value is another symptom of the controller-side split.
+
+The correction makes the verification contract explicit:
+
+- power/STBY, EI mode, CP and target remain mandatory and retain bounded retry;
+- PRG is checked while ON and leaves `control_mismatch=1` when different, but a
+  PRG-only mismatch no longer prevents RUNNING;
+- a valid persisted or fail-safe state is published before asynchronous Modbus
+  recovery completes;
+- HA commands are accepted during recovery, and a redundant recovery command is
+  reasserted on Modbus without another flash write, so OFF cannot be blocked;
+- compile-time register regressions cover exact match, the observed
+  `0x4000 -> 0x4003` case, STBY, wrong power and wrong target.
+
+The complete ESP8266 test firmware compiled successfully with ESPHome 2026.6.2.
+No EEPROM register was written by the test or by this code change.
+
+Separately, the HACS Climate Group Helper entry for Living Room contained the
+nonexistent member `climate.fancoil_salotto_2_fancoil_salotto_1`. The real second
+member is `climate.fancoil_salotto_2_fancoil_salotto_2`. The entry was corrected
+through the integration's supported `climate_group_helper.apply_config` service,
+which merges only the supplied member list with existing options. No `.storage`
+file was edited and no climate control service was called. A second Options Flow
+read and integration diagnostics both confirmed the two correct member IDs.
 
 ## Vendor protocol constraints
 
