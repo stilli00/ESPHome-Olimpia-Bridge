@@ -355,7 +355,10 @@ is not the cause of the two-unit output pattern. Monitor it separately.
 ## External references
 
 - Official B0872 board-configuration sheet (includes Italian and English):
-  <https://www.olimpiasplendid.fr/Downloadfile/OS263997>
+  local archival copy [`B0872_BOARD_CONFIGURATION_263997B-1.pdf`](B0872_BOARD_CONFIGURATION_263997B-1.pdf),
+  [Olimpia Splendid source](https://www.olimpiasplendid.fr/Downloadfile/OS263997).
+  Archived SHA-256:
+  `182B374C848305F3E21285586D8EC55533094486D242869C61A16396009C4602`.
 - Official B0872 installation/use manual; third-party Modbus requires Remote
   configuration:
   <https://www.olimpiasplendid.fr/Downloadfile/OS263995>
