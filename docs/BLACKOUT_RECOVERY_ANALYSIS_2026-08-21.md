@@ -152,6 +152,33 @@ reducing the cumulative bridge ratio. The controlled A/B result is therefore
 clear: the same hardware keeps communicating in both settings, but honors the
 remote OFF only in `CF=rE`.
 
+#### Affected units changed to `CF=rE` and live cycle validation
+
+Living Room 1 and Kitchen were subsequently opened and changed through the
+official panel to `CF=rE`. The `C1` shown for about five seconds at power-up is
+not an alarm: the B0872 manual defines it as the hardware-selector code
+J1=OFF, J2=OFF, J3=ON (no radiant panel, fan stops at the cooling setpoint,
+two-pipe/single-valve installation). Actual panel alarms are E1 through E6.
+
+The 23 August controlled test used direct HA entity commands, never the Living
+Room group. Each unit completed two COOL 24 C -> OFF cycles:
+
+| Unit | Cycle 1 physical output | Cycle 2 physical output | Final OFF |
+| --- | --- | --- | --- |
+| Living Room 1 | EV1/fan on at 11:42:36, 803 rpm; zero at 11:43:37 | on at 11:46:45, 811 rpm; zero at 11:47:47 | R101 `0x4080`, target 27.5 C, mismatch 0 |
+| Kitchen | EV1/fan on at 11:44:21, 417 rpm; zero at 11:45:24 | on at 11:46:29, 764 rpm; zero at 11:47:30 | R101 `0x4080`, target 27.5 C, mismatch 0 |
+
+After the second OFF, 15 checks at 50-second intervals reported fan=0, EV1=0
+and control mismatch=0 on both units. This exceeds the earlier recurrence
+periods and passes the normal-operation remote-authority test. Living Room 1's
+bridge error ratio remained zero. Kitchen's cumulative bridge ratio continued
+to fall to about 1.53%, while its device-specific ratio remained zero; this is
+consistent with old diagnostic-probe errors, not current traffic failures.
+
+The physical-output issue is therefore resolved in ordinary operation. The
+remaining acceptance gate before fleet rollout is a controlled power-loss test
+of flash-backed OFF/target recovery on the latest firmware.
+
 Separately, the HACS Climate Group Helper entry for Living Room contained the
 nonexistent member `climate.fancoil_salotto_2_fancoil_salotto_1`. The real second
 member is `climate.fancoil_salotto_2_fancoil_salotto_2`. The entry was corrected
