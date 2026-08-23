@@ -41,19 +41,38 @@ This document provides detailed technical information about the Olimpia Bridge E
    - Custom presets
    - Last valid ambient temperature
 
+   On ESP8266, flash-backed preferences require `restore_from_flash: true`
+   under the top-level `esp8266:` configuration. Without it the same API uses
+   RTC memory, which may survive a software reboot but not a power failure.
+
 ### Boot Recovery Process
 1. Initial boot:
    - Load saved state from flash
    - Read device registers 101 (state) and 102 (temp)
 2. State validation:
-   - Check for fallback condition (AUTO + 22°C)
-   - If detected, restore saved state
+   - Validate magic, schema version, checksum, configured modes/fan modes and
+     configured target-temperature limits
+   - Reject invalid or unsupported states
 3. Recovery actions:
-   - Write saved configuration
-   - Restore temperature settings
-   - Re-enable previous mode/fan settings
+   - Write the saved configuration when valid
+   - Otherwise enforce fail-safe OFF/standby-COOL/maximum target instead of
+     adopting unknown controller defaults
 4. Verification:
-   - Read back registers to confirm
+   - Read registers 101 and 102 back after every control transaction
+   - Ignore only register 101 PRG fan bits while STBY is active because the
+     controller retains the previous fan program while OFF
+   - Keep a documented EI value (COOL or HEAT) while STBY is set. The vendor
+     map does not define EI=00 as AUTO; migrate legacy OFF/AUTO records to COOL
+   - Keep the vendor-required periodic 101 -> 102 -> 103 transaction active in
+     both ON and STBY states
+   - Treat duplicate Home Assistant control calls as no-ops, without flash or
+     Modbus writes, including calls propagated through climate groups
+   - While ON, verify PRG and expose a mismatch diagnostically, but do not let a
+     PRG-only difference deadlock recovery or block a later OFF command
+   - Retry the complete 101 → 102 → 103 sequence twice only when mandatory
+     power/standby, EI, CP or target fields fail readback
+   - Accept controls during recovery; reassert redundant commands without a
+     flash write so OFF always remains available
    - Update HA interface accordingly
 
 ## 📊 Register Map Details
@@ -65,7 +84,7 @@ These registers are used frequently during normal operation and are safe for reg
 | Register | Description | Access | Format | Notes |
 |----------|-------------|---------|---------|-------|
 | 1 | Water Temperature | R | °C × 10 | Reported by each slave, optional sensor |
-| 9 | Valve Status | R | Bitmap | Bit 13 = ev1, 14 = boiler, 15 = chiller |
+| 9 | Valve Status | R | Bitmap | Bit 14 = EV1, 13 = boiler, 12 = chiller |
 | 101 | HVAC Control State | R/W | Bitmap | Controls power, mode, and fan - see below |
 | 102 | Target Temperature | R/W | °C × 10 | Desired setpoint temperature |
 | 103 | Room Temperature | R/W | °C × 10 | Written from External Home Assistant sensor |
@@ -102,7 +121,7 @@ Bits:  15 14 13 12 11 10  9  8  7  6  5  4  3  2  1  0
       +--+--+--+--+--+--+--+--+--+--+--+--+--+--+--+--+
       
 MM (13-14): Mode
-  00 = Auto
+  00 = legacy/undocumented AUTO compatibility; never use as STBY fallback
   01 = Heat
   10 = Cool
   
@@ -180,5 +199,3 @@ graph TB
    - Last known good value
    - EMA reset on timeout
    - Trend validation
-
-

@@ -40,6 +40,10 @@ CONF_FAN_AUTO_MAX_COOLING_SENSOR = "fan_auto_max_cooling_sensor"
 CONF_FAN_AUTO_MAX_HEATING_SENSOR = "fan_auto_max_heating_sensor"
 CONF_FAN_NIGHT_MODE_SENSOR = "fan_night_mode_sensor"
 CONF_FAN_MAX_MODE_SENSOR = "fan_max_mode_sensor"
+CONF_APPLIED_CONTROL_REGISTER_SENSOR = "applied_control_register_sensor"
+CONF_APPLIED_TARGET_TEMPERATURE_SENSOR = "applied_target_temperature_sensor"
+CONF_CONTROL_MISMATCH_SENSOR = "control_mismatch_sensor"
+CONF_UNEXPECTED_VALVE_ACTIVITY_SENSOR = "unexpected_valve_activity_sensor"
 
 # --- Define C++ class bindings ---
 olimpia_bridge_ns = cg.esphome_ns.namespace("olimpia_bridge")
@@ -153,6 +157,24 @@ olimpia_bridge_climate_schema = climate.climate_schema(OlimpiaBridgeClimate).ext
         unit_of_measurement="rpm",
         accuracy_decimals=0,
         state_class="measurement",
+        entity_category="diagnostic",
+    ),
+    cv.Optional(CONF_APPLIED_CONTROL_REGISTER_SENSOR): sensor.sensor_schema(
+        accuracy_decimals=0,
+        entity_category="diagnostic",
+    ),
+    cv.Optional(CONF_APPLIED_TARGET_TEMPERATURE_SENSOR): sensor.sensor_schema(
+        unit_of_measurement="°C",
+        accuracy_decimals=1,
+        device_class="temperature",
+        entity_category="diagnostic",
+    ),
+    cv.Optional(CONF_CONTROL_MISMATCH_SENSOR): sensor.sensor_schema(
+        accuracy_decimals=0,
+        entity_category="diagnostic",
+    ),
+    cv.Optional(CONF_UNEXPECTED_VALVE_ACTIVITY_SENSOR): sensor.sensor_schema(
+        accuracy_decimals=0,
         entity_category="diagnostic",
     ),
 })
@@ -277,6 +299,10 @@ async def to_code(config):
             CONF_FAN_AUTO_MAX_HEATING_SENSOR: "set_fan_auto_max_heating_sensor",
             CONF_FAN_NIGHT_MODE_SENSOR: "set_fan_night_mode_sensor",
             CONF_FAN_MAX_MODE_SENSOR: "set_fan_max_mode_sensor",
+            CONF_APPLIED_CONTROL_REGISTER_SENSOR: "set_applied_control_register_sensor",
+            CONF_APPLIED_TARGET_TEMPERATURE_SENSOR: "set_applied_target_temperature_sensor",
+            CONF_CONTROL_MISMATCH_SENSOR: "set_control_mismatch_sensor",
+            CONF_UNEXPECTED_VALVE_ACTIVITY_SENSOR: "set_unexpected_valve_activity_sensor",
         }
         for conf_key, setter_name in optional_diagnostic_sensors.items():
             if conf_key in climate_conf:

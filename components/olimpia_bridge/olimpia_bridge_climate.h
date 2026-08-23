@@ -2,9 +2,13 @@
 
 #include <cmath>  // Required for NAN
 #include <cstdint>
+#include <functional>
+#include <utility>
+#include <vector>
 #include "esphome/core/preferences.h"
 #include "esphome/components/climate/climate.h"
 #include "esphome/components/sensor/sensor.h"
+#include "control_readback.h"
 #include "modbus_ascii_handler.h"
 
 namespace esphome {
@@ -18,8 +22,13 @@ static constexpr uint32_t PERIODIC_SYNC_JITTER_MS = 5000;
 static constexpr uint32_t INITIAL_POLL_JITTER_MS = 30000;
 static constexpr uint32_t EXTERNAL_TEMP_FLASH_WRITE_INTERVAL_MS = 3600000;  // 1 hour
 static constexpr uint32_t EMA_INACTIVITY_RESET_MS = 900000;                  // 15 minutes
+static constexpr uint32_t CONTROL_VERIFY_DELAY_MS = 150;
+static constexpr uint8_t CONTROL_WRITE_VERIFY_RETRIES = 2;
 
 // --- Operating modes (EI field in register 101) ---
+// Olimpia documents only HEATING (01) and COOLING (10). AUTO (00) is kept
+// for backwards compatibility when users explicitly expose it, but must not
+// be used as the fail-safe/standby wire mode.
 enum class Mode : uint8_t {
   AUTO     = 0b00,
   HEATING  = 0b01,
@@ -121,6 +130,10 @@ class OlimpiaBridgeClimate : public climate::Climate, public Component {
   void set_fan_auto_max_heating_sensor(sensor::Sensor *sensor) { this->fan_auto_max_heating_sensor_ = sensor; }
   void set_fan_night_mode_sensor(sensor::Sensor *sensor) { this->fan_night_mode_sensor_ = sensor; }
   void set_fan_max_mode_sensor(sensor::Sensor *sensor) { this->fan_max_mode_sensor_ = sensor; }
+  void set_applied_control_register_sensor(sensor::Sensor *sensor) { this->applied_control_register_sensor_ = sensor; }
+  void set_applied_target_temperature_sensor(sensor::Sensor *sensor) { this->applied_target_temperature_sensor_ = sensor; }
+  void set_control_mismatch_sensor(sensor::Sensor *sensor) { this->control_mismatch_sensor_ = sensor; }
+  void set_unexpected_valve_activity_sensor(sensor::Sensor *sensor) { this->unexpected_valve_activity_sensor_ = sensor; }
   void set_external_ambient_temperature(float temp);
   void set_ambient_ema_alpha(float alpha) { this->ambient_ema_alpha_ = alpha; }
   void set_use_ema(bool use_ema) { this->use_ema_ = use_ema; }
@@ -147,13 +160,20 @@ class OlimpiaBridgeClimate : public climate::Climate, public Component {
 
   // Register management
   uint16_t build_command_register(bool on, Mode mode, FanSpeed fan_speed);
-  void write_control_registers_cycle(std::function<void()> callback = nullptr);
+  void write_control_registers_cycle(std::function<void(bool)> callback = nullptr);
+  void perform_control_registers_cycle_(uint8_t retries_left);
+  void verify_control_registers_(uint16_t expected_reg101, uint16_t expected_reg102,
+                                 std::function<void(bool)> callback);
+  void retry_or_finish_control_cycle_(uint8_t retries_left);
+  void complete_control_cycle_(bool success);
   void write_swing_register(std::function<void()> callback = nullptr);
 
   // Internal state updates
   void update_state_from_parsed(const ParsedState &parsed);
   uint16_t get_status_register();
   void save_state_to_flash();
+  bool is_target_temperature_valid_(float target) const;
+  void apply_safe_boot_state_();
 
   // Modbus configuration
   uint8_t address_;
@@ -178,6 +198,10 @@ class OlimpiaBridgeClimate : public climate::Climate, public Component {
   sensor::Sensor *fan_auto_max_heating_sensor_{nullptr};
   sensor::Sensor *fan_night_mode_sensor_{nullptr};
   sensor::Sensor *fan_max_mode_sensor_{nullptr};
+  sensor::Sensor *applied_control_register_sensor_{nullptr};
+  sensor::Sensor *applied_target_temperature_sensor_{nullptr};
+  sensor::Sensor *control_mismatch_sensor_{nullptr};
+  sensor::Sensor *unexpected_valve_activity_sensor_{nullptr};
 
   // Climate state
   float current_temperature_{NAN};
@@ -191,10 +215,11 @@ class OlimpiaBridgeClimate : public climate::Climate, public Component {
   // Device power and control state
   bool on_{false};
   ComponentState component_state_{ComponentState::BOOTING};
-  Mode mode_{Mode::AUTO};
+  Mode mode_{Mode::COOLING};
   FanSpeed fan_speed_{FanSpeed::AUTO};
   bool swing_on_{false};
   bool supports_swing_{false};
+  bool unexpected_valve_activity_{false};
 
   // Persistence
   static constexpr uint32_t SAVED_STATE_MAGIC = 0x4F424932;  // "OBI2"
@@ -226,6 +251,18 @@ class OlimpiaBridgeClimate : public climate::Climate, public Component {
   uint32_t system_boot_time_ms_{0};
   uint32_t next_status_poll_ms_{0};
   uint32_t next_recovery_attempt_ms_{0};
+
+  // Serialize the mandatory 101 -> 102 -> 103 control transaction. If a new
+  // command arrives while one is running, only the latest desired state is
+  // written in a follow-up transaction and callbacks run after it completes.
+  bool control_cycle_in_progress_{false};
+  bool control_cycle_pending_{false};
+  // True only when the last successful readback matched every field that the
+  // controller is expected to preserve. A false value does not necessarily
+  // mean that the safety-critical command failed: some controllers accept
+  // power/mode/target while retaining a different PRG fan value.
+  bool last_control_readback_exact_{false};
+  std::vector<std::function<void(bool)>> control_cycle_callbacks_;
 
   // Per-device Modbus request tracking
   uint32_t device_total_requests_{0};
