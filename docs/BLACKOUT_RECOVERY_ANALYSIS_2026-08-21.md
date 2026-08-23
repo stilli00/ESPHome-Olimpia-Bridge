@@ -95,6 +95,36 @@ The correction makes the verification contract explicit:
 The complete ESP8266 test firmware compiled successfully with ESPHome 2026.6.2.
 No EEPROM register was written by the test or by this code change.
 
+#### Live validation after flashing `b26fc2a` (23 August)
+
+Living Room 1 reconnected with build time 10:35:40 and, at 10:36:51,
+immediately exposed the real persisted state (`COOL`, `AUTO`, target 27.5 C)
+instead of remaining stuck on stale/default HA values. Fan and EV1 were active
+at about 992 rpm and stopped at 10:37:45. The controller read back `0x4003`
+while AUTO had been requested: `control_mismatch=1` correctly retained the PRG
+discrepancy, but periodic diagnostics continued. This confirms that the
+recovery deadlock is fixed.
+
+At 10:37:57 HA sent OFF directly to Living Room 1. By 10:37:58 the remote
+readback was `0x4083`, target 27.5 C and `control_mismatch=0`; fan and EV1 were
+already zero. At 10:40:55, however, EV1 and the fan restarted at about 980-992
+rpm while HA still reported OFF and the last verified remote word was still
+`0x4083`. A direct rewrite of volatile register 101 to `0x4083` at 10:42:02 did
+not stop the outputs immediately; the fan and EV1 returned to zero at 10:43:00.
+A further cycle started at 10:46:11 (about 985 rpm) and ended at 10:47:14,
+again while HA remained OFF. A third post-OFF cycle ran from 10:50:23 to
+10:52:29, with the fan rising from 889 to 1025 rpm. Thus the 15-minute OFF
+acceptance window contained three separate physical cycles despite
+`control_mismatch=0` and a zero Modbus error ratio. This excludes an isolated
+post-boot overrun and fails the remote-authority acceptance criterion. No EEPROM
+register was written.
+
+This capture is a useful separation of concerns: the firmware now accepts OFF,
+verifies and publishes the remote mailbox truthfully, and keeps diagnostics
+alive, while the physical controller can still run a local regulation cycle.
+It therefore strengthens rather than replaces the `CF=AU`/`CF=rE` authority
+diagnosis below.
+
 Separately, the HACS Climate Group Helper entry for Living Room contained the
 nonexistent member `climate.fancoil_salotto_2_fancoil_salotto_1`. The real second
 member is `climate.fancoil_salotto_2_fancoil_salotto_2`. The entry was corrected
