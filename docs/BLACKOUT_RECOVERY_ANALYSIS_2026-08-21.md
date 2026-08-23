@@ -125,6 +125,24 @@ alive, while the physical controller can still run a local regulation cycle.
 It therefore strengthens rather than replaces the `CF=AU`/`CF=rE` authority
 diagnosis below.
 
+#### Controlled `CF=AU` comparison on Studio (23 August)
+
+The accessible Studio unit was deliberately changed through the official B0872
+panel from remote to `CF=AU` and power-cycled. This did **not** disable Modbus:
+the fan register continued to update every periodic cycle, the device-specific
+error ratio remained zero, and the bridge cumulative ratio decreased as new
+successful transactions were counted.
+
+At 11:11:12 HA sent OFF directly to Studio. HA changed to OFF, but EV1 remained
+active and the physical fan continued at 424 rpm, then 430 rpm at 11:11:30 and
+576 rpm at 11:12:32. Studio therefore reproduced the essential Living Room 1
+signature: the remote interface remains readable/writable while autonomous
+regulation continues to control the outputs. The experiment disproves the
+assumption that `CF=AU` would necessarily make the slave disappear from the
+bus, and materially strengthens `CF=AU` as the explanation for the affected
+units. Studio must be returned to `CF=rE` through the panel and power-cycled
+after the comparison. No raw EEPROM register was written over Modbus.
+
 Separately, the HACS Climate Group Helper entry for Living Room contained the
 nonexistent member `climate.fancoil_salotto_2_fancoil_salotto_1`. The real second
 member is `climate.fancoil_salotto_2_fancoil_salotto_2`. The entry was corrected
